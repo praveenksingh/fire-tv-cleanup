@@ -74,6 +74,7 @@ public class IptvActivity extends Activity {
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         UiAudit.attach(this);
+        HomeWatchService.ensureRunning(this);
         d = getResources().getDisplayMetrics().density;
         db = IptvDb.get(this);
         Ui.FOCUS = Extras.themeColor(Profiles.prefs(this));

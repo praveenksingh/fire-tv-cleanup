@@ -25,3 +25,5 @@ screenshots/
 tools/iconvenv/
 dist/
 *.apk
+planfile.md
+firetv-handoff.md

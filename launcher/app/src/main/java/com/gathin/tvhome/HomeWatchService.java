@@ -73,6 +73,8 @@ public class HomeWatchService extends Service {
                 .setContentTitle(getString(R.string.app_name))
                 .setContentText("Home button opens this launcher");
         startForeground(1, nb.build());
+        // Clear any stale helper flag in case BootReceiver did not run before the service started.
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove("home_fast").apply();
         running = true;
         new Thread(this::watch, "home-watch").start();
         new Thread(this::startHelper, "helper-start").start();

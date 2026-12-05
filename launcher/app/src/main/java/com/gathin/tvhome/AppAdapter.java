@@ -174,14 +174,17 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         Set<String> seen = new HashSet<>();
         for (ResolveInfo ri : found) {
             if (ri.activityInfo == null) continue;
+            if (MainActivity.class.getName().equals(ri.activityInfo.name)) continue;
             String pkg = ri.activityInfo.packageName;
-            // The only TV entry this app has is the IPTV player (the home screen itself has none): it gets a tile too.
+            // Only the IPTV activity of this app gets a tile inside the home screen (not the home screen itself).
             if (hidden.contains(pkg) || hiddenExtra.contains(pkg)) continue;
             // One tile per app: skip extra launcher entries (AirPlay registers three).
-            Intent main = pm.getLeanbackLaunchIntentForPackage(pkg);
-            if (main == null) main = pm.getLaunchIntentForPackage(pkg);
-            ComponentName mainComponent = main != null ? main.getComponent() : null;
-            if (mainComponent != null && !mainComponent.getClassName().equals(ri.activityInfo.name)) continue;
+            if (!pkg.equals(ctx.getPackageName())) {
+                Intent main = pm.getLeanbackLaunchIntentForPackage(pkg);
+                if (main == null) main = pm.getLaunchIntentForPackage(pkg);
+                ComponentName mainComponent = main != null ? main.getComponent() : null;
+                if (mainComponent != null && !mainComponent.getClassName().equals(ri.activityInfo.name)) continue;
+            }
             if (!seen.add(pkg)) continue;
             long stamp = 0;
             try {
