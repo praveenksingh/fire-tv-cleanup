@@ -6,25 +6,12 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Rect;
-import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
-import android.media.tv.TvContract;
-import android.media.tv.TvInputInfo;
-import android.media.tv.TvInputManager;
-import android.net.ConnectivityManager;
-import android.net.LinkProperties;
-import android.net.Network;
-import android.net.NetworkCapabilities;
-import android.net.wifi.WifiInfo;
-import android.net.wifi.WifiManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
-import android.text.SpannableString;
-import android.text.Spanned;
-import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -37,7 +24,6 @@ import android.view.animation.LayoutAnimationController;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.PopupWindow;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -49,7 +35,6 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import java.util.ArrayList;
 import java.util.Calendar;
-import java.util.Collections;
 import java.util.List;
 
 /**
@@ -66,7 +51,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     /** Set when an app is opened from here, so coming back lands on the Resume button. */
     static boolean launchedApp;
     private static final long MINUTE_MS = 60_000L;
-    private String liveTvPkg;
 
     AppAdapter adapter;
     RecyclerView grid;
@@ -87,7 +71,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     Weather weather;
     /** When the home screen went behind an app that Watch Next (or the Daily Brief) opened; 0 if it did not. */
     private long leftForApp;
-    TextView btnResume, btnSleep, btnSearch;
+    TextView btnResume, btnSearch;
     /** One search for apps, the IPTV library, films and series: a clear layer over the home screen. */
     final SearchOverlay search = new SearchOverlay(this);
 
@@ -125,7 +109,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     final Runnable goQuiet = () -> setQuiet(true);
     private ImageView bgPhoto;
     private int bgRes;
-    private TextView btnWifi;
     private SpringAnimation springX, springY;
     private float glassTargetX, glassTargetY;
     private boolean glassShown;
@@ -133,26 +116,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     float density;
 
     final Handler handler = new Handler(Looper.getMainLooper());
-    private static final int COLOR_WARN = 0xFFFFB340;   // connected, no internet
-    private static final int COLOR_ERROR = 0xFFFF5A52;  // no network
-    private static final int[] WIFI_ICONS = {R.drawable.ic_wifi_1, R.drawable.ic_wifi_2, R.drawable.ic_wifi};
-    // Refresh the Wi-Fi pill as soon as the connection changes, not on the next minute tick.
-    private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
-        @Override public void onAvailable(@NonNull Network n) { handler.post(MainActivity.this::updateWifiLabel); }
-        @Override public void onLost(@NonNull Network n) { handler.post(MainActivity.this::updateWifiLabel); }
-        @Override public void onCapabilitiesChanged(@NonNull Network n, @NonNull NetworkCapabilities c) {
-            handler.post(MainActivity.this::updateWifiLabel);
-        }
-        @Override public void onLinkPropertiesChanged(@NonNull Network n, @NonNull LinkProperties p) {
-            handler.post(MainActivity.this::updateWifiLabel);
-        }
-    };
     private final Runnable minuteTick = new Runnable() {
         @Override
         public void run() {
             updateGreeting();
             updateBackground();
-            updateWifiLabel();
             updateNightVeil();
             Today.update(MainActivity.this, false);     // refreshes the headlines when they are over an hour old
             if (glance != null) showGlance(true);         // the idle board turns to its next headline
@@ -187,7 +155,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         Charts.rebuild(Profiles.prefs(this));
         Ui.FOCUS = Extras.themeColor(Profiles.prefs(this));        // the theme's colour of focus light
         COLUMNS = Math.max(1, getResources().getInteger(R.integer.columns));
-        liveTvPkg = getString(R.string.live_tv_package).trim();
 
         root = findViewById(R.id.root);
         root.getViewTreeObserver().addOnPreDrawListener(() -> {
@@ -219,7 +186,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         weather.setOnUpdate(() -> {
             if (today.isOpen()) today.render();
         });
-        btnWifi = findViewById(R.id.btnWifi);
 
         grid = findViewById(R.id.grid);
         dockTray = new View(this);
@@ -274,11 +240,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             s.setSpring(new SpringForce().setStiffness(260f).setDampingRatio(0.58f));
         }
 
-        View btnInputs = findViewById(R.id.btnInputs);
         View btnSettings = findViewById(R.id.btnSettings);
-        btnInputs.setOnClickListener(v -> showInputs());
-        btnWifi.setOnClickListener(v -> open(new Intent(Settings.ACTION_WIFI_SETTINGS)));
-        // The gear is the only button left on the top bar: it opens the Control Center (so does Menu).
+        // The gear opens the Control Center (so does Menu).
         btnSettings.setOnClickListener(v -> showControlCenter());
 
         // Keep focus on the top bar at its ends and at the top: Android's focus finder would otherwise
@@ -293,20 +256,14 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             }
             return false;
         };
-        btnInputs.setOnKeyListener(pillKeys);
-        btnWifi.setOnKeyListener(pillKeys);
         btnSettings.setOnKeyListener(pillKeys);
 
-        // Extra pills left of Inputs: reopen the last app, and a sleep timer.
-        ViewGroup bar = (ViewGroup) btnInputs.getParent();
+        // Extra pill left of the gear: reopen the last app.
+        ViewGroup bar = (ViewGroup) btnSettings.getParent();
         btnResume = (TextView) getLayoutInflater().inflate(R.layout.pill_button, bar, false);
         btnResume.setId(R.id.btnResume);
-        btnSleep = (TextView) getLayoutInflater().inflate(R.layout.pill_button, bar, false);
-        btnSleep.setId(R.id.btnSleep);
         bar.addView(btnResume, 0);
-        bar.addView(btnSleep, 1);
         btnResume.setOnKeyListener(pillKeys);
-        btnSleep.setOnKeyListener(pillKeys);
         btnResume.setOnClickListener(v -> {
             String pkg = Profiles.prefs(this).getString("last_app", "");
             Intent last = getPackageManager().getLeanbackLaunchIntentForPackage(pkg);
@@ -318,10 +275,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                     open(go);
                 });
             }
-        });
-        btnSleep.setOnClickListener(v -> {
-            SleepTimer.cycle(this);
-            btnSleep.setText(SleepTimer.label());
         });
         // Search (an extra): one search for apps, the IPTV library, films and series.
         btnSearch = (TextView) getLayoutInflater().inflate(R.layout.pill_button, bar, false);
@@ -401,10 +354,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         wl.setMarginStart((int) (10 * density));
         bar.addView(who, bar.indexOfChild(btnSettings), wl);
 
-        // Calmer home: everything except the gear lives in the Control Center now.
-        btnInputs.setVisibility(View.GONE);
-        btnWifi.setVisibility(View.GONE);
-        btnSleep.setVisibility(View.GONE);
         btnResume.setCompoundDrawablePadding((int) (8 * density));
 // On clear glass the label and the gear stay white whether or not they have focus.
         btnResume.setTextColor(0xFFFFFFFF);
@@ -479,7 +428,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             arrive(true);
         }
         applyContrast();
-        btnSleep.setText(SleepTimer.label());
         String lastPkg = Profiles.prefs(this).getString("last_app", "");
         boolean canResume = !lastPkg.isEmpty() && (getPackageManager().getLeanbackLaunchIntentForPackage(lastPkg) != null
                 || getPackageManager().getLaunchIntentForPackage(lastPkg) != null);
@@ -499,14 +447,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         armQuiet();
         updateGreeting();
         updateBackground();
-        updateWifiLabel();
         handler.postDelayed(minuteTick, MINUTE_MS);
-        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
-        if (cm != null) cm.registerDefaultNetworkCallback(networkCallback);
 
         // Return to the tile we left from, or the first one.
         grid.post(() -> {
             if (freshStart) {            // first show: the app used last, else the first dock app
+                if (adapter.getItemCount() == 0) return;  // async reload will focus once ready
                 freshStart = false;
                 lastFocused = Math.max(0, adapter.positionOf(prefs().getString("last_app", "")));
                 focusTile(lastFocused);
@@ -531,6 +477,19 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         });
     }
 
+    @Override
+    public void onTilesReloaded(boolean wasEmpty) {
+        if (!resumed || sheet.isOpen() || today.isOpen() || search.isOpen() || picker.isOpen()) return;
+        if (freshStart && adapter.getItemCount() > 0) {
+            freshStart = false;
+            grid.scheduleLayoutAnimation();
+            lastFocused = Math.max(0, adapter.positionOf(prefs().getString("last_app", "")));
+            focusTile(lastFocused);
+        } else if (wasEmpty && getCurrentFocus() == null) {
+            focusTile(lastFocused);
+        }
+    }
+
     /** Off screen: side pages and their views are dropped, so the launcher idles as small as it can. */
     @Override
     protected void onStop() {
@@ -548,6 +507,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     @Override
     protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        if (grid != null && grid.getHandler() != null) grid.getHandler().removeCallbacksAndMessages(null);
+        if (noticeView != null) {
+            noticeView.animate().cancel();
+            noticeView = null;
+        }
         UiAudit.detach(this);
         super.onDestroy();
     }
@@ -569,8 +534,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             if (editHint != null) editHint.setAlpha(0f);
         }
         handler.removeCallbacks(minuteTick);
-        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
-        if (cm != null) cm.unregisterNetworkCallback(networkCallback);
     }
 
     /** `am start ... --ez edit true` opens the home screen straight into edit mode (handy from a computer). */
@@ -1083,10 +1046,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 if (Profiles.kid(this)) return true;       // a child may move apps, never remove, hide or open their settings
                 if (key == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) return toMoreApps(position, pkg);
                 if (key == KeyEvent.KEYCODE_MENU) {
-                    if (!pkg.startsWith("tvhome.folder")) {
-                        stopEdit();
-                        open(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pkg)));
-                    }
+                    stopEdit();
+                    open(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pkg)));
                     return true;
                 }
                 removeApp(position, pkg);
@@ -1101,7 +1062,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     /** Edit mode, Fast forward: off the home screen and into More apps (Control Center). Hold OK on it there to bring it back. */
     private boolean toMoreApps(final int position, String pkg) {
-        if (pkg.startsWith("tvhome.folder")) return true;
         String name = adapter.labelAt(position);
         stopEdit();
         adapter.sendToUtilities(pkg);
@@ -1117,6 +1077,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      * launcher's own notice, in place of Android's grey toast.
      */
     void notice(String message) {
+        if (isFinishing() || isDestroyed()) return;
         final ViewGroup content = findViewById(android.R.id.content);
         if (noticeView != null) content.removeView(noticeView);
         final TextView t = new TextView(this);
@@ -1134,18 +1095,17 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         t.setTranslationY(-18 * density);
         t.animate().alpha(1f).translationY(0f).setDuration(260)
                 .setInterpolator(new android.view.animation.DecelerateInterpolator(2f)).start();
-        t.postDelayed(() -> t.animate().alpha(0f).translationY(-12 * density).setDuration(320).withEndAction(() -> {
-            content.removeView(t);
-            if (noticeView == t) noticeView = null;
-        }).start(), 3200);
+        handler.postDelayed(() -> {
+            if (isFinishing() || isDestroyed() || t.getParent() == null) return;
+            t.animate().alpha(0f).translationY(-12 * density).setDuration(320).withEndAction(() -> {
+                content.removeView(t);
+                if (noticeView == t) noticeView = null;
+            }).start();
+        }, 3200);
     }
 
     /** Edit mode, Play/Pause: uninstall a downloaded app (Android asks to confirm) or hide a built-in one. */
     private void removeApp(int position, String pkg) {
-        if (pkg.startsWith("tvhome.folder")) {
-            notice("Open the folder to manage its apps");
-            return;
-        }
         boolean system = adapter.isSystemAt(position);
         String name = adapter.labelAt(position);
         stopEdit();
@@ -1206,11 +1166,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     // ---- top bar ---------------------------------------------------------------------------------
 
-    // Morning 5-12, afternoon 12-17, evening 17-22, night 22-5. Indexes GREETINGS and BACKGROUNDS.
+    // Morning 5-12, afternoon 12-17, evening 17-22, night 22-5. Indexes GREETINGS.
     private static final int[] GREETINGS = {
             R.string.good_morning, R.string.good_afternoon, R.string.good_evening, R.string.good_night};
-    private static final int[] BACKGROUNDS = {
-            R.drawable.bg_morning, R.drawable.bg_afternoon, R.drawable.bg_evening, R.drawable.bg_night};
 
     private static int dayPart() {
         int hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
@@ -1320,17 +1278,31 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         });
     }
 
+    private static volatile android.graphics.Bitmap cachedLiteTexture;
+
     private void showWallpaper(int res) {
         if (res == -1) {
-            // Plain dark: a tiny near-black bitmap, so text colours and glass still have something to sample.
-            android.graphics.Bitmap dark;
+            // Plain dark: a tiny near-black bitmap immediately, and Lite's matte grain built off the main thread.
+            android.graphics.Bitmap dark = android.graphics.Bitmap.createBitmap(16, 9, android.graphics.Bitmap.Config.RGB_565);
+            dark.eraseColor(0xFF0C0C0F);
             if (lite(prefs())) {
-                dark = liteTexture();
+                android.graphics.Bitmap ready = cachedLiteTexture;
+                if (ready != null && !ready.isRecycled()) {
+                    bgPhoto.setImageDrawable(new android.graphics.drawable.BitmapDrawable(getResources(), ready));
+                } else {
+                    bgPhoto.setImageDrawable(new android.graphics.drawable.BitmapDrawable(getResources(), dark));
+                    Ui.work(() -> {
+                        final android.graphics.Bitmap tex = liteTexture();
+                        cachedLiteTexture = tex;
+                        handler.post(() -> {
+                            if (isFinishing() || isDestroyed() || bgRes != -1 || !lite(prefs())) return;
+                            bgPhoto.setImageDrawable(new android.graphics.drawable.BitmapDrawable(getResources(), tex));
+                        });
+                    });
+                }
             } else {
-                dark = android.graphics.Bitmap.createBitmap(16, 9, android.graphics.Bitmap.Config.RGB_565);
-                dark.eraseColor(0xFF0C0C0F);
+                bgPhoto.setImageDrawable(new android.graphics.drawable.BitmapDrawable(getResources(), dark));
             }
-            bgPhoto.setImageDrawable(new android.graphics.drawable.BitmapDrawable(getResources(), dark));
         } else {
             bgPhoto.setImageResource(res);
         }
@@ -1338,7 +1310,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     /**
-     * Lite mode's background: black with a little texture, made in code (no image file, about 2 MB while shown).
+     * Lite mode's background: black with a little texture, made in code (no image file, about 1 MB in RGB_565).
      * A fine grain like matte paper, slightly lifted toward the upper left as if lit from there, so the screen
      * reads as a surface and not as a switched-off panel.
      */
@@ -1356,7 +1328,13 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 px[y * w + x] = 0xFF000000 | v << 16 | v << 8 | Math.min(255, v + 2);     // a hint of cool blue
             }
         }
-        return android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Bitmap full = android.graphics.Bitmap.createBitmap(px, w, h, android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Bitmap compact = full.copy(android.graphics.Bitmap.Config.RGB_565, false);
+        if (compact != null) {
+            full.recycle();
+            return compact;
+        }
+        return full;
     }
 
     String wallpaperLabel() {
@@ -1612,9 +1590,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         bgPhoto.post(() -> {
             android.graphics.drawable.Drawable d = bgPhoto.getDrawable();
             if (!(d instanceof android.graphics.drawable.BitmapDrawable) || weather == null) return;
-            android.graphics.Bitmap small = android.graphics.Bitmap.createScaledBitmap(
-                    ((android.graphics.drawable.BitmapDrawable) d).getBitmap(), 96, 54, true);
-            Frost.setBackdrop(((android.graphics.drawable.BitmapDrawable) d).getBitmap());
+            android.graphics.Bitmap src = ((android.graphics.drawable.BitmapDrawable) d).getBitmap();
+            if (src == null || src.isRecycled()) return;
+            android.graphics.Bitmap small = android.graphics.Bitmap.createScaledBitmap(src, 96, 54, true);
+            Frost.setBackdrop(src);
             sheet.refresh();
             today.refresh();
             dockTray.invalidate();
@@ -1622,6 +1601,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             btnResume.invalidate();
             weather.applyContrast(small, bgPhoto, greeting, findViewById(R.id.clock), findViewById(R.id.ampm),
                     findViewById(R.id.date));
+            if (small != src) small.recycle();
         });
     }
 
@@ -1633,16 +1613,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             return true;
         }
         return super.onKeyDown(keyCode, event);
-    }
-
-    /** A menu panel with the frosted-glass background. */
-    private View glassPanel() {
-        View panel = getLayoutInflater().inflate(R.layout.popup_inputs, root, false);
-        panel.setBackground(Frost.panel(panel, 26 * density));
-        // The glass shows the wallpaper behind wherever the panel is, so it must redraw while the panel slides;
-        // otherwise it keeps the picture from where the slide started and looks only partly filled.
-        panel.animate().setUpdateListener(a -> panel.invalidate());
-        return panel;
     }
 
     // ---- side pages ------------------------------------------------------------------------------
@@ -1780,6 +1750,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         }
         if (pick == null) {
             tonightWanted = false;
+            tonightShort = false;
             btnTonight.setVisibility(View.GONE);
             if (btnSearch != null && !"\u2315   Search".contentEquals(btnSearch.getText())) btnSearch.setText("\u2315   Search");
             return;
@@ -1844,88 +1815,6 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         }
     }
 
-    /** OK on the Utilities tile: its apps in a glass list above the tile. */
-    @Override
-    public void onFolderOpen(View card, String title, List<AppAdapter.Entry> apps) {
-        View panel = glassPanel();
-        LinearLayout rows = panel.findViewById(R.id.rows);
-        int width = (int) (250 * density);
-        final PopupWindow popup = new PopupWindow(panel, width, ViewGroup.LayoutParams.WRAP_CONTENT, true);
-        popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-        popup.setOutsideTouchable(true);
-        popup.setAnimationStyle(0);
-        popup.setElevation(0f);
-        for (AppAdapter.Entry e : apps) {
-            View row = getLayoutInflater().inflate(R.layout.item_input, rows, false);
-            ImageView icon = row.findViewById(R.id.icon);
-            icon.setImageTintList(null);            // real app icons keep their colours
-            icon.setImageDrawable(e.icon);
-            ((TextView) row.findViewById(R.id.title)).setText(e.label);
-            row.findViewById(R.id.status).setVisibility(View.GONE);
-            row.findViewById(R.id.dot).setVisibility(View.GONE);
-            row.setOnClickListener(v -> {
-                popup.dismiss();
-                adapter.launch(e);
-            });
-            rows.addView(row);
-        }
-        Rect r = new Rect(0, 0, card.getWidth(), card.getHeight());
-        root.offsetDescendantRectToMyCoords(card, r);
-        panel.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED);
-        int x = (int) Math.max(12 * density, Math.min(root.getWidth() - width - 12 * density, r.exactCenterX() - width / 2f));
-        int y = (int) Math.max(12 * density, r.top - 12 * density - panel.getMeasuredHeight());
-        panel.setAlpha(0f);
-        panel.setTranslationY(8 * density);
-        popup.showAtLocation(root, Gravity.NO_GRAVITY, x, y);
-        panel.animate().alpha(1f).translationY(0f).setDuration(200).start();
-        if (rows.getChildCount() > 0) rows.getChildAt(0).requestFocus();
-    }
-
-    /** Shows the Wi-Fi network name on the button when we can read it, otherwise the connection type. */
-    // Signal bars only (no network name, so screenshots stay private); text only when something is wrong.
-    private void updateWifiLabel() {
-        ConnectivityManager cm = getSystemService(ConnectivityManager.class);
-        Network net = cm != null ? cm.getActiveNetwork() : null;
-        NetworkCapabilities caps = net != null ? cm.getNetworkCapabilities(net) : null;
-        if (caps == null) {
-            setWifiPill(R.drawable.ic_wifi_off, getString(R.string.offline), COLOR_ERROR);
-            return;
-        }
-        boolean online = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
-        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) {
-            setWifiPill(R.drawable.ic_ethernet, online ? getString(R.string.ethernet) : getString(R.string.no_internet),
-                    online ? 0 : COLOR_WARN);
-            return;
-        }
-        WifiManager wm = getApplicationContext().getSystemService(WifiManager.class);
-        WifiInfo info = wm != null ? wm.getConnectionInfo() : null;
-        int bars = info != null ? WifiManager.calculateSignalLevel(info.getRssi(), WIFI_ICONS.length) : 0;
-        if (!online) {
-            setWifiPill(WIFI_ICONS[bars], getString(R.string.no_internet), COLOR_WARN);
-            return;
-        }
-        setWifiPill(WIFI_ICONS[bars], getString(R.string.wifi), 0);
-    }
-
-    private void setWifiPill(int icon, String label, int alertColor) {
-        btnWifi.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0);
-        btnWifi.setContentDescription(label);
-        // Healthy: a round icon button like Inputs and Settings. Alert: a pill with the status text.
-        boolean iconOnly = alertColor == 0;
-        ViewGroup.LayoutParams lp = btnWifi.getLayoutParams();
-        lp.width = iconOnly ? (int) (42 * density) : ViewGroup.LayoutParams.WRAP_CONTENT;
-        btnWifi.setLayoutParams(lp);
-        btnWifi.setPaddingRelative((int) ((iconOnly ? 10 : 16) * density), 0, (int) ((iconOnly ? 10 : 20) * density), 0);
-        btnWifi.setCompoundDrawablePadding(iconOnly ? 0 : (int) (9 * density));
-        if (iconOnly) {
-            btnWifi.setText("");
-            return;
-        }
-        SpannableString text = new SpannableString("\u25CF  " + label);
-        text.setSpan(new ForegroundColorSpan(alertColor), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        btnWifi.setText(text);
-    }
-
     void open(Intent i) {
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
@@ -1943,99 +1832,5 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             if (c.getVisibility() == View.VISIBLE) return c == v;
         }
         return false;
-    }
-
-    /** Dropdown menu under the Inputs pill: HDMI ports (with connection state), AV and Live TV. */
-    private void showInputs() {
-        View anchor = findViewById(R.id.btnSettings);
-        View panel = glassPanel();
-        LinearLayout rows = panel.findViewById(R.id.rows);
-
-        // Compact: as wide as the Inputs pill (a touch wider so "HDMI 1" fits), hanging right below it.
-        int width = Math.max(anchor.getWidth(), (int) (150 * density));
-        final PopupWindow popup = new PopupWindow(panel, width, ViewGroup.LayoutParams.WRAP_CONTENT, true);
-        popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));   // needed for Back to dismiss
-        popup.setOutsideTouchable(true);
-        popup.setAnimationStyle(0);
-        popup.setElevation(0f);
-
-        TvInputManager tim = (TvInputManager) getSystemService(TV_INPUT_SERVICE);
-        boolean sawNonHdmi = false;
-        if (tim != null) {
-            List<TvInputInfo> inputs = new ArrayList<>(tim.getTvInputList());
-            // HDMI ports first in port order, then AV and the rest.
-            Collections.sort(inputs, (a, b) -> {
-                boolean ha = a.getType() == TvInputInfo.TYPE_HDMI, hb = b.getType() == TvInputInfo.TYPE_HDMI;
-                if (ha != hb) return ha ? -1 : 1;
-                return String.valueOf(a.loadLabel(this)).compareToIgnoreCase(String.valueOf(b.loadLabel(this)));
-            });
-            for (TvInputInfo info : inputs) {
-                if (!info.isPassthroughInput()) continue;
-                CharSequence l = info.loadLabel(this);
-                String label = l == null ? info.getId() : l.toString();
-                boolean hdmi = info.getType() == TvInputInfo.TYPE_HDMI;
-                if (hdmi && !label.toUpperCase().contains("HDMI")) label = "HDMI " + label;
-                final String id = info.getId();
-                int state = tim.getInputState(id);
-                if (!hdmi && rows.getChildCount() > 0 && !sawNonHdmi) addSeparator(rows);
-                if (!hdmi) sawNonHdmi = true;
-                addInputRow(rows, popup, hdmi ? R.drawable.ic_input : R.drawable.ic_av, label, state,
-                        () -> open(new Intent(Intent.ACTION_VIEW).setDataAndType(
-                                TvContract.buildChannelUriForPassthroughInput(id), "vnd.android.cursor.item/channel")));
-            }
-        }
-        Intent liveTv = liveTvPkg.isEmpty() ? null : getPackageManager().getLeanbackLaunchIntentForPackage(liveTvPkg);
-        if (liveTv != null) {
-            if (rows.getChildCount() > 0) addSeparator(rows);
-            addInputRow(rows, popup, R.drawable.ic_livetv, getString(R.string.live_tv), -1, () -> open(liveTv));
-        }
-        if (rows.getChildCount() == 0) {
-            notice(getString(R.string.no_inputs));
-            return;
-        }
-
-        // Drop in: fade and unfold from the top edge.
-        panel.setAlpha(0f);
-        panel.setPivotY(0f);
-        panel.setScaleY(0.92f);
-        panel.setTranslationY(-8 * density);
-        popup.showAsDropDown(anchor, 0, (int) (10 * density), Gravity.START);
-        panel.animate().alpha(1f).scaleY(1f).translationY(0f).setDuration(220)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
-        rows.getChildAt(0).requestFocus();
-    }
-
-    private void addSeparator(LinearLayout rows) {
-        View line = new View(this);
-        line.setBackgroundColor(0x1FFFFFFF);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (int) density);
-        int m = (int) (6 * density), h = (int) (12 * density);
-        lp.setMargins(h, m, h, m);
-        rows.addView(line, lp);
-    }
-
-    private void addInputRow(LinearLayout rows, PopupWindow popup, int iconRes, String title, int state, Runnable action) {
-        View row = getLayoutInflater().inflate(R.layout.item_input, rows, false);
-        ((ImageView) row.findViewById(R.id.icon)).setImageResource(iconRes);
-        ((TextView) row.findViewById(R.id.title)).setText(title);
-        TextView status = row.findViewById(R.id.status);
-        View dot = row.findViewById(R.id.dot);
-        // This TV reports "standby" for every port whether or not something is plugged in, so only
-        // definite states are shown.
-        if (state == TvInputManager.INPUT_STATE_CONNECTED) {
-            status.setText(R.string.connected);
-            dot.setVisibility(View.VISIBLE);
-        } else if (state == TvInputManager.INPUT_STATE_DISCONNECTED) {
-            status.setText(R.string.not_connected);
-            dot.setVisibility(View.GONE);
-        } else {
-            status.setVisibility(View.GONE);
-            dot.setVisibility(View.GONE);
-        }
-        row.setOnClickListener(v -> {
-            popup.dismiss();
-            action.run();
-        });
-        rows.addView(row);
     }
 }

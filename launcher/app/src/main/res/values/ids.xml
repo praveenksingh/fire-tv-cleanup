@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <item name="btnResume" type="id" />
-    <item name="btnSleep" type="id" />
     <item name="stock_sym" type="id" />
     <item name="still_id" type="id" />
     <item name="section_head" type="id" />

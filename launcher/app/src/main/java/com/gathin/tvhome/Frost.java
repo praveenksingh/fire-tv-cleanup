@@ -52,7 +52,7 @@ final class Frost {
     static boolean flat;
 
     static void setBackdrop(Bitmap screen) {
-        if (screen == null || flat) {
+        if (screen == null || flat || screen.isRecycled()) {
             backdrop = null;
             deep = null;
             if (flat) {
@@ -62,8 +62,24 @@ final class Frost {
             }
             return;
         }
-        backdrop = blur(Bitmap.createScaledBitmap(screen, 480, 270, true), 3, 3);
-        deep = blur(Bitmap.createScaledBitmap(screen, 240, 135, true), 7, 3);
+        if (isUniformSmall(screen)) {
+            int c = screen.getPixel(0, 0), r = c >> 16 & 0xff, g = c >> 8 & 0xff, bl = c & 0xff;
+            double l = (0.2126 * r + 0.7152 * g + 0.0722 * bl) / 255.0;
+            double colour = (Math.max(r, Math.max(g, bl)) - Math.min(r, Math.min(g, bl))) / 255.0
+                    * Math.max(r, Math.max(g, bl)) / 255.0;
+            backdrop = screen;
+            deep = screen;
+            brightness = (float) l;
+            sheetBright = (float) Math.max(l, Math.max(0.7 * l, 0.8 * colour));
+            sheetBusy = 0f;
+            return;
+        }
+        Bitmap scaledBack = Bitmap.createScaledBitmap(screen, 480, 270, true);
+        backdrop = blur(scaledBack, 3, 3);
+        if (scaledBack != screen && scaledBack != backdrop) scaledBack.recycle();
+        Bitmap scaledDeep = Bitmap.createScaledBitmap(screen, 240, 135, true);
+        deep = blur(scaledDeep, 7, 3);
+        if (scaledDeep != screen && scaledDeep != deep) scaledDeep.recycle();
         Bitmap tiny = Bitmap.createScaledBitmap(screen, 8, 5, true);
         double sum = 0;
         for (int y = 0; y < 5; y++) {
@@ -72,6 +88,7 @@ final class Frost {
                 sum += (0.2126 * (c >> 16 & 0xff) + 0.7152 * (c >> 8 & 0xff) + 0.0722 * (c & 0xff)) / 255.0;
             }
         }
+        if (tiny != screen) tiny.recycle();
         brightness = (float) (sum / 40);
         // The right-hand part of the picture, where the sheet sits: how bright it is and how busy (how much its
         // brightness varies). A bright or busy picture gets a deeper blur and more shade under the sheet.
@@ -97,8 +114,21 @@ final class Frost {
                         * Math.max(r, Math.max(g, bl)) / 255.0);
             }
         }
+        if (part != screen) part.recycle();
         sheetBright = (float) Math.max(s1 / n, Math.max(0.7 * peak, 0.8 * colour));
         sheetBusy = (float) Math.min(1.0, Math.sqrt(Math.max(0, s2 / n - (s1 / n) * (s1 / n))) / 0.22);
+    }
+
+    private static boolean isUniformSmall(Bitmap b) {
+        int w = b.getWidth(), h = b.getHeight();
+        if (w > 16 || h > 9 || w <= 0 || h <= 0) return false;
+        int first = b.getPixel(0, 0);
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) {
+                if (b.getPixel(x, y) != first) return false;
+            }
+        }
+        return true;
     }
 
     private static float sheetBright = 0.3f, sheetBusy = 0.3f;
@@ -212,6 +242,14 @@ final class Frost {
 
     private static final class Glass extends Drawable {
         static final int PANEL = 0, SHEET = 1, TILE = 2, PAGE = 4;
+        private static final float[] POOL_STOPS = {0f, 0.5f, 1f};
+        private static final float[] BODY_STOPS = {0f, 0.5f, 1f};
+        private static final int[] TILE_BODY_COLORS = {0x3DFFFFFF, 0x14FFFFFF, 0x1F000000};
+        private static final int[] PANEL_BODY_COLORS = {0x24FFFFFF, 0x0AFFFFFF, 0x1F000000};
+        private static final int[] SHEET_RIM_COLORS = {0xA6FFFFFF, 0x38FFFFFF, 0x38FFFFFF, 0x80FFFFFF};
+        private static final float[] SHEET_RIM_STOPS = {0f, 0.25f, 0.8f, 1f};
+        private static final int[] SWEEP_COLORS = {0x1AFFFFFF, 0x47FFFFFF, 0x1AFFFFFF, 0x1AFFFFFF, 0x8CFFFFFF, 0x1AFFFFFF, 0x1AFFFFFF};
+        private static final float[] SWEEP_STOPS = {0f, 0.125f, 0.27f, 0.48f, 0.625f, 0.78f, 1f};
 
         private final View host;
         private final float radius, d;
@@ -223,6 +261,8 @@ final class Frost {
         private final Paint image = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.ANTI_ALIAS_FLAG);
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG), rim = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final int[] at = new int[2];
+        private final float[] sheetRadii = new float[8];
+        private final RectF boundsF = new RectF(), innerF = new RectF(), edgeF = new RectF(), arcF = new RectF();
         private final Path shape = new Path(), band = new Path();
         // Gradients depend only on the piece's size, so they are made once per size, not once per frame.
         private Shader sPool, sBody, sEdge, sRim;
@@ -242,7 +282,7 @@ final class Frost {
             float rad = wide ? h * 1.05f : Math.max(w, h) * reach;
             if (wide) a0 = a0 * 3 / 4;
             android.graphics.RadialGradient rg = new android.graphics.RadialGradient(r.centerX(), cy, rad,
-                    new int[]{a0 << 24 | g, a1 << 24 | g, g}, new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP);
+                    new int[]{a0 << 24 | g, a1 << 24 | g, g}, POOL_STOPS, Shader.TileMode.CLAMP);
             if (wide) {
                 android.graphics.Matrix m = new android.graphics.Matrix();
                 m.setScale(w * 0.56f / rad, 1f, r.centerX(), cy);
@@ -269,8 +309,12 @@ final class Frost {
 
         private void outline(Path p, RectF r, float rad) {
             p.reset();
-            if (kind == SHEET) p.addRoundRect(r, new float[]{rad, rad, 0, 0, 0, 0, rad, rad}, Path.Direction.CW);
-            else p.addRoundRect(r, rad, rad, Path.Direction.CW);
+            if (kind == SHEET) {
+                sheetRadii[0] = sheetRadii[1] = sheetRadii[6] = sheetRadii[7] = rad;
+                p.addRoundRect(r, sheetRadii, Path.Direction.CW);
+            } else {
+                p.addRoundRect(r, rad, rad, Path.Direction.CW);
+            }
         }
 
         /** Draws the wallpaper that lies behind this piece, magnified by `zoom` about the piece's centre. */
@@ -279,7 +323,7 @@ final class Frost {
             // picture behind is busy, unless the wallpaper picker has asked for a clear view.
             boolean calm = kind == PAGE || (kind != PANEL && !sheetClear && onSheet);
             Bitmap bg = calm && deep != null ? deep : backdrop;
-            if (bg == null) {
+            if (bg == null || bg.isRecycled()) {
                 c.drawColor(0xFF202024);
                 return;
             }
@@ -300,7 +344,8 @@ final class Frost {
         @Override
         public void draw(Canvas c) {
             Rect b = getBounds();
-            RectF r = new RectF(b);
+            boundsF.set(b);
+            RectF r = boundsF;
             float rad = corner(r);
             outline(shape, r, rad);
 
@@ -317,11 +362,11 @@ final class Frost {
             lens(c, b, kind == SHEET ? 1.03f : 1.10f);
             // The edge band: the same picture magnified more, so shapes bend as they pass under the rim.
             float bandW = (kind == SHEET ? 11f : 7f) * d;
-            RectF inner = new RectF(r);
-            if (kind == SHEET) inner.left += bandW;
-            else inner.inset(bandW, bandW);
+            innerF.set(r);
+            if (kind == SHEET) innerF.left += bandW;
+            else innerF.inset(bandW, bandW);
             band.reset();
-            band.addRoundRect(inner, Math.max(0, rad - bandW), Math.max(0, rad - bandW), Path.Direction.CW);
+            band.addRoundRect(innerF, Math.max(0, rad - bandW), Math.max(0, rad - bandW), Path.Direction.CW);
             band.op(shape, band, Path.Op.DIFFERENCE);
             c.save();
             c.clipPath(band);
@@ -345,8 +390,8 @@ final class Frost {
             }
             // The glass itself: a faint milky body, light pooled under the top edge, shade at the bottom.
             if (sBody == null) sBody = new LinearGradient(0, r.top, 0, r.bottom,
-                    new int[]{kind == TILE ? 0x3DFFFFFF : 0x24FFFFFF, kind == TILE ? 0x14FFFFFF : 0x0AFFFFFF, 0x1F000000},
-                    new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP);
+                    kind == TILE ? TILE_BODY_COLORS : PANEL_BODY_COLORS,
+                    BODY_STOPS, Shader.TileMode.CLAMP);
             paint.setShader(sBody);
             c.drawRect(r, paint);
             if (kind == TILE && on) {
@@ -368,26 +413,26 @@ final class Frost {
                 if (rimLine == null) {
                     Path line = rimLine = new Path();
                     line.moveTo(b.left + rad, b.top + half);
-                    line.arcTo(new RectF(b.left + half, b.top + half, b.left + 2 * rad, b.top + 2 * rad), 270, -90);
+                    arcF.set(b.left + half, b.top + half, b.left + 2 * rad, b.top + 2 * rad);
+                    line.arcTo(arcF, 270, -90);
                     line.lineTo(b.left + half, b.bottom - rad);
-                    line.arcTo(new RectF(b.left + half, b.bottom - 2 * rad, b.left + 2 * rad, b.bottom - half), 180, -90);
+                    arcF.set(b.left + half, b.bottom - 2 * rad, b.left + 2 * rad, b.bottom - half);
+                    line.arcTo(arcF, 180, -90);
                     sRim = new LinearGradient(0, b.top, 0, b.bottom,
-                            new int[]{0xA6FFFFFF, 0x38FFFFFF, 0x38FFFFFF, 0x80FFFFFF}, new float[]{0f, 0.25f, 0.8f, 1f},
+                            SHEET_RIM_COLORS, SHEET_RIM_STOPS,
                             Shader.TileMode.CLAMP);
                 }
                 rim.setShader(sRim);
                 c.drawPath(rimLine, rim);
                 return;
             }
-            RectF e = new RectF(r);
-            e.inset(half, half);
+            edgeF.set(r);
+            edgeF.inset(half, half);
             float er = Math.max(0, rad - half);
-            int hi = 0x8CFFFFFF, mid = 0x1AFFFFFF, lo = 0x47FFFFFF;
             // Sweep angles run clockwise from 3 o'clock: 0.125 is lower right, 0.625 is upper left.
-            if (sRim == null) sRim = new SweepGradient(e.centerX(), e.centerY(),
-                    new int[]{mid, lo, mid, mid, hi, mid, mid}, new float[]{0f, 0.125f, 0.27f, 0.48f, 0.625f, 0.78f, 1f});
+            if (sRim == null) sRim = new SweepGradient(edgeF.centerX(), edgeF.centerY(), SWEEP_COLORS, SWEEP_STOPS);
             rim.setShader(sRim);
-            c.drawRoundRect(e, er, er, rim);
+            c.drawRoundRect(edgeF, er, er, rim);
         }
 
         @Override

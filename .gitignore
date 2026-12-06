@@ -27,3 +27,5 @@ dist/
 *.apk
 planfile.md
 firetv-handoff.md
+paused-tracks-worklog.md
+.wip-patches/

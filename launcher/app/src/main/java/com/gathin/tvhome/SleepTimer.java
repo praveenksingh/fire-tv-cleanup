@@ -15,27 +15,11 @@ import android.view.KeyEvent;
  */
 final class SleepTimer {
 
-    private static final int[] STEPS = {0, 30, 60, 90};
     private static final Handler handler = new Handler(Looper.getMainLooper());
     private static long fireAt;          // SystemClock.elapsedRealtime(), 0 = off
     private static Runnable pending;
 
     private SleepTimer() {
-    }
-
-    static void cycle(Context ctx) {
-        int left = minutesLeft(), next = 0;
-        for (int s : STEPS) {
-            if (s > left) { next = s; break; }
-        }
-        if (pending != null) handler.removeCallbacks(pending);
-        pending = null;
-        fireAt = 0;
-        if (next == 0) return;
-        final Context app = ctx.getApplicationContext();
-        pending = () -> fire(app);
-        fireAt = SystemClock.elapsedRealtime() + next * 60_000L;
-        handler.postDelayed(pending, next * 60_000L);
     }
 
     /** Sets the timer to exactly `minutes` from now; 0 turns it off. */
@@ -53,11 +37,6 @@ final class SleepTimer {
     static int minutesLeft() {
         if (fireAt == 0) return 0;
         return (int) Math.max(1, Math.round((fireAt - SystemClock.elapsedRealtime()) / 60000.0));
-    }
-
-    static String label() {
-        int m = minutesLeft();
-        return m == 0 ? "Sleep timer: off" : "Sleep timer: " + m + " min";
     }
 
     /** Sleep right away (the Control Center's "Sleep now"). */

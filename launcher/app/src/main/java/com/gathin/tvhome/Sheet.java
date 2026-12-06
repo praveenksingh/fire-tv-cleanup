@@ -68,6 +68,7 @@ final class Sheet {
     /** Opens the sheet on `firstPage`. `closed` (may be null) runs after it has slid away. */
     void show(Runnable firstPage, Runnable closed) {
         if (panel != null) return;
+        Vpn.invalidateCache();
         places.clear();
         onClosed = closed;
         panel = a.getLayoutInflater().inflate(R.layout.popup_inputs, a.root, false);
@@ -93,13 +94,17 @@ final class Sheet {
         firstPage.run();
         p.setTranslationX(width);
         p.animate().translationX(0f).setDuration(Ui.SLIDE_IN_MS).setInterpolator(new DecelerateInterpolator(2.2f))
-                .withEndAction(() -> Frost.refresh(p)).start();
+                .withEndAction(() -> {
+                    p.animate().setUpdateListener(null);
+                    Frost.refresh(p);
+                }).start();
     }
 
     /** Slides the sheet back off the right edge. */
     void close() {
         if (panel == null) return;
         final View p = panel;
+        p.animate().setUpdateListener(null);
         p.animate().translationX(width).setDuration(Ui.SLIDE_OUT_MS).setInterpolator(new AccelerateInterpolator(1.3f))
                 .withEndAction(this::dismissNow).start();
     }
@@ -107,8 +112,15 @@ final class Sheet {
     /** Removes the sheet at once, for modules that open another screen. */
     void dismissNow() {
         if (panel == null) return;
+        if (widening != null) {
+            widening.cancel();
+            widening = null;
+        }
+        panel.animate().setUpdateListener(null);
+        panel.animate().cancel();
         ((ViewGroup) a.findViewById(android.R.id.content)).removeView(panel);
         panel = null;
+        clearThumbs();
         Frost.setSheetClear(false);
         a.endWallpaperPreview();
         a.setHomeHidden(false, 0);
@@ -194,8 +206,15 @@ final class Sheet {
         if (vpn) module(r2, R.drawable.ms_vpn, Ui.GREEN, false, "VPN", () -> Vpn.state(a), () -> Vpn.on(a),
                 "Surfshark and NordVPN. OK opens the app, or shows how to get it.", () -> {
                     android.content.Intent only = null;
-                    for (String[] app : Vpn.APPS) if (Vpn.launch(a, app) != null) only = Vpn.launch(a, app);
-                    if (Vpn.installed(a) == 1 && only != null) {
+                    int count = 0;
+                    for (String[] app : Vpn.APPS) {
+                        android.content.Intent intent = Vpn.launch(a, app);
+                        if (intent != null) {
+                            only = intent;
+                            count++;
+                        }
+                    }
+                    if (count == 1 && only != null) {
                         dismissNow();
                         a.open(only);
                     } else {
@@ -883,8 +902,22 @@ final class Sheet {
      * and the sheet turns clear so the preview is not hidden behind tint. OK keeps the photo; leaving without
      * choosing puts the saved wallpaper back.
      */
-    /** The wallpapers made small for the picker, kept for the run. */
+    /** The wallpapers made small for the picker, kept while the sheet is open. */
     private static final android.graphics.Bitmap[] thumbs = new android.graphics.Bitmap[MainActivity.WALLPAPERS.length];
+    private static int thumbGen;
+
+    static synchronized void clearThumbs() {
+        thumbGen++;
+        java.util.Arrays.fill(thumbs, null);
+    }
+
+    private static synchronized android.graphics.Bitmap getThumb(int index) {
+        return thumbs[index];
+    }
+
+    private static synchronized void putThumb(int gen, int index, android.graphics.Bitmap bmp) {
+        if (gen == thumbGen) thumbs[index] = bmp;
+    }
 
     void wallpaperPage(int asked) {
         final int folder = Math.max(0, Math.min(MainActivity.FOLDER_ITEMS.length - 1, asked));   // a saved value from an older layout
@@ -931,33 +964,69 @@ final class Sheet {
         sl.topMargin = px(8);
         rows.addView(scroll, sl);
 
-        android.graphics.BitmapFactory.Options small = new android.graphics.BitmapFactory.Options();
-        small.inSampleSize = 8;
         int[] items = MainActivity.FOLDER_ITEMS[folder];
         LinearLayout r = null;
         View picked = null;
+        final java.util.List<int[]> pending = new java.util.ArrayList<>();
+        final java.util.List<ImageView> pendingViews = new java.util.ArrayList<>();
+        final int myGen;
+        synchronized (Sheet.class) {
+            myGen = thumbGen;
+        }
         for (int k = 0; k < items.length; k++) {
             if (k % 3 == 0) {
                 if (r != null) pad(r, 3);
                 r = row(grid, k == 0 ? 0 : 9);
             }
             final int index = items[k];
-            // Each photo is made small once per run (about 130 KB each), not on every press on this page.
-            if (thumbs[index] == null) {
-                small.inPreferredConfig = android.graphics.Bitmap.Config.RGB_565;
-                thumbs[index] = android.graphics.BitmapFactory.decodeResource(a.getResources(), MainActivity.WALLPAPERS[index], small);
-            }
-            Drawable thumb = new android.graphics.drawable.BitmapDrawable(a.getResources(), thumbs[index]);
+            android.graphics.Bitmap cached = getThumb(index);
+            Drawable thumb = cached != null
+                    ? new android.graphics.drawable.BitmapDrawable(a.getResources(), cached)
+                    : new android.graphics.drawable.ColorDrawable(0xFF1C1C22);
             View t = card(r, thumb, true, 0, mode == index, 56, "OK keeps this photo.", () -> a.previewWallpaper(index), () -> {
                 a.prefs().edit().putInt("wallpaper_mode", index).apply();
                 a.endWallpaperPreview();
                 wallpaperPage(folder);
             });
+            if (cached == null && t instanceof ViewGroup && ((ViewGroup) t).getChildCount() > 0
+                    && ((ViewGroup) t).getChildAt(0) instanceof ImageView) {
+                pending.add(new int[]{index});
+                pendingViews.add((ImageView) ((ViewGroup) t).getChildAt(0));
+            }
             if (mode == index) picked = t;
         }
         if (r != null) pad(r, 3);
         helpLine(1);
         focus(picked != null ? picked : current);
+
+        if (!pending.isEmpty()) {
+            final android.content.res.Resources res = a.getResources();
+            Ui.work(() -> {
+                android.graphics.BitmapFactory.Options small = new android.graphics.BitmapFactory.Options();
+                small.inSampleSize = 8;
+                small.inPreferredConfig = android.graphics.Bitmap.Config.RGB_565;
+                for (int i = 0; i < pending.size(); i++) {
+                    synchronized (Sheet.class) {
+                        if (myGen != thumbGen) return;
+                    }
+                    final int idx = pending.get(i)[0];
+                    android.graphics.Bitmap bmp = getThumb(idx);
+                    if (bmp == null) {
+                        bmp = android.graphics.BitmapFactory.decodeResource(res, MainActivity.WALLPAPERS[idx], small);
+                        if (bmp != null) putThumb(myGen, idx, bmp);
+                    }
+                    final android.graphics.Bitmap ready = bmp;
+                    final ImageView target = pendingViews.get(i);
+                    if (ready != null) {
+                        a.handler.post(() -> {
+                            if (panel != null && target.isAttachedToWindow()) {
+                                target.setImageDrawable(new android.graphics.drawable.BitmapDrawable(res, ready));
+                            }
+                        });
+                    }
+                }
+            });
+        }
     }
 
     // =============================== utilities ===============================

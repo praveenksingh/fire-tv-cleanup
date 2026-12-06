@@ -22,7 +22,16 @@ final class Vpn {
             {"NordVPN", "com.nordvpn.android", "nordvpn"},
     };
 
+    private static Intent[] cachedLaunch;
+    private static boolean cacheValid;
+
     private Vpn() {
+    }
+
+    /** Clears the per-session package lookup cache (e.g. when returning to Home or opening Control Center). */
+    static void invalidateCache() {
+        cacheValid = false;
+        cachedLaunch = null;
     }
 
     /** True while the stick's traffic goes through a VPN, whichever app made it. */
@@ -38,23 +47,49 @@ final class Vpn {
         return false;
     }
 
+    private static Intent[] ensureCache(Context c) {
+        if (cacheValid && cachedLaunch != null) return cachedLaunch;
+        PackageManager pm = c.getPackageManager();
+        Intent[] resolved = new Intent[APPS.length];
+        boolean needScan = false;
+        for (int i = 0; i < APPS.length; i++) {
+            Intent known = pm.getLeanbackLaunchIntentForPackage(APPS[i][1]);
+            if (known == null) known = pm.getLaunchIntentForPackage(APPS[i][1]);
+            resolved[i] = known;
+            if (known == null) needScan = true;
+        }
+        if (needScan) {
+            try {
+                java.util.List<PackageInfo> pkgs = pm.getInstalledPackages(0);
+                for (int i = 0; i < APPS.length; i++) {
+                    if (resolved[i] != null) continue;
+                    for (PackageInfo p : pkgs) {
+                        if (!p.packageName.contains(APPS[i][2])) continue;
+                        Intent intent = pm.getLeanbackLaunchIntentForPackage(p.packageName);
+                        if (intent == null) intent = pm.getLaunchIntentForPackage(p.packageName);
+                        if (intent != null) {
+                            resolved[i] = intent;
+                            break;
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        cachedLaunch = resolved;
+        cacheValid = true;
+        return resolved;
+    }
+
     /** What opens the app, or null when it is not on the stick. */
     static Intent launch(Context c, String[] app) {
-        PackageManager pm = c.getPackageManager();
-        // The known package first: no list of every app on the stick (this runs each time the tile is drawn).
-        Intent known = pm.getLeanbackLaunchIntentForPackage(app[1]);
-        if (known == null) known = pm.getLaunchIntentForPackage(app[1]);
-        if (known != null) return known;
-        try {
-            for (PackageInfo p : pm.getInstalledPackages(0)) {
-                if (!p.packageName.contains(app[2])) continue;
-                Intent i = pm.getLeanbackLaunchIntentForPackage(p.packageName);
-                if (i == null) i = pm.getLaunchIntentForPackage(p.packageName);
-                if (i != null) return i;
-            }
-        } catch (Throwable ignored) {
+        Intent[] all = ensureCache(c);
+        for (int i = 0; i < APPS.length; i++) {
+            if (APPS[i] == app || APPS[i][1].equals(app[1])) return all[i];
         }
-        return null;
+        PackageManager pm = c.getPackageManager();
+        Intent known = pm.getLeanbackLaunchIntentForPackage(app[1]);
+        return known != null ? known : pm.getLaunchIntentForPackage(app[1]);
     }
 
     /** The app's page in Amazon's Appstore. */
