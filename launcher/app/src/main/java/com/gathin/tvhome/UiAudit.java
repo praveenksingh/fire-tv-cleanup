@@ -73,9 +73,14 @@ final class UiAudit {
         selectable = 0;
         pictures.clear();
         buttons.clear();
-        walk(root, root, 1f, found, texts, sp);
-        overPictures(root, found);
-        overlaps(texts, found);
+        try {
+            walk(root, root, 1f, found, texts, sp);
+            overPictures(root, found);
+            overlaps(texts, found);
+        } finally {
+            pictures.clear();
+            buttons.clear();
+        }
         // A screen with things to select and the selector on none of them: the remote would seem dead.
         if (selectable > 0 && root.hasWindowFocus() && root.findFocus() == null) found.add("NOTHING IS SELECTED  (" + selectable + " things could be)");
         Log.i(TAG, "== " + where + ": " + found.size() + " finding" + (found.size() == 1 ? "" : "s"));

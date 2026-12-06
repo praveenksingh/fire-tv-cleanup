@@ -30,7 +30,7 @@ final class Ui {
     static int FOCUS = BLUE;
 
     // Corner radii in dp. Tiles are 14; a container adds its padding to stay concentric.
-    static final float TILE = 14, CARD = 13, MODULE = 24, TRAY = 27;
+    static final float TILE = 14, CARD = 13, MODULE = 24;
 
     // Motion in milliseconds.
     /** The three durations (UPDATE-PROMPT 3.4): a selection changing, something fading into its place, something moving. */
@@ -94,7 +94,7 @@ final class Ui {
     // ---- the rule for the selected look, shared by the home screen and IPTV -----------------------------------
 
     /** Everything that has been given the white background and not yet been seen without it. */
-    private static final java.util.ArrayList<android.view.View> litNow = new java.util.ArrayList<>();
+    private static final java.util.ArrayList<java.lang.ref.WeakReference<android.view.View>> litNow = new java.util.ArrayList<>();
 
     /**
      * The selected look: white, with dark words. Every view given it is remembered; before each frame (keepInk,
@@ -104,7 +104,12 @@ final class Ui {
     static Lit select(android.view.View v, float radiusPx) {
         Lit g = new Lit(radiusPx);
         ink(v);
-        if (!litNow.contains(v)) litNow.add(v);
+        for (int i = litNow.size() - 1; i >= 0; i--) {
+            android.view.View existing = litNow.get(i).get();
+            if (existing == null) litNow.remove(i);
+            else if (existing == v) return g;
+        }
+        litNow.add(new java.lang.ref.WeakReference<>(v));
         return g;
     }
 
@@ -113,6 +118,11 @@ final class Ui {
 
     /** For a view whose background is a state list with the white look in its focused state (the home screen's top pills). */
     static void watch(android.view.View v) {
+        for (int i = switching.size() - 1; i >= 0; i--) {
+            android.view.View existing = switching.get(i).get();
+            if (existing == null) switching.remove(i);
+            else if (existing == v) return;
+        }
         switching.add(new java.lang.ref.WeakReference<>(v));
     }
 
@@ -128,7 +138,11 @@ final class Ui {
             else calm(v);
         }
         for (int i = litNow.size() - 1; i >= 0; i--) {
-            android.view.View v = litNow.get(i);
+            android.view.View v = litNow.get(i).get();
+            if (v == null) {
+                litNow.remove(i);
+                continue;
+            }
             if (v.isAttachedToWindow() && v.getBackground() instanceof Lit) ink(v);
             else {
                 calm(v);
@@ -222,14 +236,35 @@ final class Ui {
      * Background jobs (lookups, pictures, lists) run on a small set of reused, low-priority threads instead of a
      * new thread each time: fewer threads alive at once on this stick, and none competing with the screen.
      */
-    private static final java.util.concurrent.ExecutorService WORK = java.util.concurrent.Executors.newCachedThreadPool(r -> {
-        Thread t = new Thread(() -> {
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
-            r.run();
-        }, "tvhome-work");
-        t.setDaemon(true);
-        return t;
-    });
+    private static final java.util.concurrent.ThreadPoolExecutor WORK = createWorkerPool();
+
+    private static java.util.concurrent.ThreadPoolExecutor createWorkerPool() {
+        final java.util.concurrent.ThreadPoolExecutor[] ref = new java.util.concurrent.ThreadPoolExecutor[1];
+        java.util.concurrent.LinkedBlockingQueue<Runnable> queue = new java.util.concurrent.LinkedBlockingQueue<Runnable>() {
+            @Override
+            public boolean offer(Runnable r) {
+                java.util.concurrent.ThreadPoolExecutor p = ref[0];
+                if (p != null && p.getActiveCount() >= p.getPoolSize() && p.getPoolSize() < p.getMaximumPoolSize()) {
+                    return false;
+                }
+                return super.offer(r);
+            }
+        };
+        java.util.concurrent.ThreadPoolExecutor pool = new java.util.concurrent.ThreadPoolExecutor(
+                4, 16, 30L, java.util.concurrent.TimeUnit.SECONDS, queue, r -> {
+                    Thread t = new Thread(() -> {
+                        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                        r.run();
+                    }, "tvhome-work");
+                    t.setDaemon(true);
+                    return t;
+                }, (r, e) -> {
+                    if (!e.isShutdown()) e.getQueue().add(r);
+                });
+        pool.allowCoreThreadTimeOut(true);
+        ref[0] = pool;
+        return pool;
+    }
 
     static void work(Runnable job) {
         WORK.execute(job);

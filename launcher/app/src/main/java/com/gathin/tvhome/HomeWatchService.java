@@ -30,23 +30,30 @@ public class HomeWatchService extends Service {
     private static final String PREF_ON = "home_watch";
 
     private volatile boolean running;
-    private Process logcat;
+    private volatile Process logcat;
 
     static boolean isEnabled(Context ctx) {
         return ctx.getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_ON, true);
+    }
+
+    private static void startWatchService(Context ctx, Intent svc) {
+        if (android.os.Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(svc);
+        else ctx.startService(svc);
     }
 
     static void setEnabled(Context ctx, boolean on) {
         ctx.getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PREF_ON, on).apply();
         Intent svc = new Intent(ctx, HomeWatchService.class);
         if (on) {
-            ctx.startService(svc);
+            startWatchService(ctx, svc);
         } else {
             ctx.stopService(svc);
-            final Context app = ctx.getApplicationContext();
-            new Thread(() -> {
-                try { LocalAdb.shell(app, "pkill -f '[t]vhome_hom[e]'; echo stopped", 60_000); } catch (Throwable ignored) { }
-            }, "helper-stop").start();
+            if (!LocalAdb.refused()) {
+                final Context app = ctx.getApplicationContext();
+                new Thread(() -> {
+                    try { LocalAdb.shell(app, "pkill -f '[t]vhome_hom[e]'; echo stopped", 60_000); } catch (Throwable ignored) { }
+                }, "helper-stop").start();
+            }
         }
     }
 
@@ -62,20 +69,34 @@ public class HomeWatchService extends Service {
     }
 
     static void ensureRunning(Context ctx) {
-        if (isEnabled(ctx)) ctx.startService(new Intent(ctx, HomeWatchService.class));
+        if (isEnabled(ctx)) startWatchService(ctx, new Intent(ctx, HomeWatchService.class));
     }
 
     @Override
+    @SuppressWarnings("deprecation")
     public void onCreate() {
         super.onCreate();
-        Notification.Builder nb = new Notification.Builder(this)
-                .setSmallIcon(R.drawable.ic_settings)
+        Notification.Builder nb;
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            String channelId = "home_watch";
+            android.app.NotificationManager nm = getSystemService(android.app.NotificationManager.class);
+            if (nm != null) {
+                nm.createNotificationChannel(new android.app.NotificationChannel(
+                        channelId, getString(R.string.app_name), android.app.NotificationManager.IMPORTANCE_LOW));
+            }
+            nb = new Notification.Builder(this, channelId);
+        } else {
+            nb = new Notification.Builder(this);
+        }
+        nb.setSmallIcon(R.drawable.ic_settings)
                 .setContentTitle(getString(R.string.app_name))
                 .setContentText("Home button opens this launcher");
         startForeground(1, nb.build());
+        // Clear any stale helper flag in case BootReceiver did not run before the service started.
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().remove("home_fast").apply();
         running = true;
         new Thread(this::watch, "home-watch").start();
-        new Thread(this::startHelper, "helper-start").start();
+        if (!LocalAdb.refused()) new Thread(this::startHelper, "helper-start").start();
     }
 
     @Override
@@ -98,11 +119,15 @@ public class HomeWatchService extends Service {
 
     private void watch() {
         while (running) {
+            Process proc = null;
+            BufferedReader in = null;
             try {
                 // Only new ActivityManager lines; blocks until one arrives, so no polling.
-                logcat = new ProcessBuilder("logcat", "-v", "brief", "-T", "1", "ActivityManager:I", "*:S")
+                proc = new ProcessBuilder("logcat", "-v", "brief", "-T", "1", "ActivityManager:I", "*:S")
                         .redirectErrorStream(true).start();
-                BufferedReader in = new BufferedReader(new InputStreamReader(logcat.getInputStream()));
+                logcat = proc;
+                if (!running) break;
+                in = new BufferedReader(new InputStreamReader(proc.getInputStream()));
                 String line;
                 while (running && (line = in.readLine()) != null) {
                     if (line.contains("START u0")
@@ -125,7 +150,13 @@ public class HomeWatchService extends Service {
                     }
                 }
             } catch (Exception e) {
-                Log.w(TAG, "log watch stopped: " + e);
+                if (running) Log.w(TAG, "log watch stopped: " + e);
+            } finally {
+                if (in != null) {
+                    try { in.close(); } catch (Exception ignored) { }
+                }
+                if (proc != null) proc.destroy();
+                if (logcat == proc) logcat = null;
             }
             if (running) {
                 try { Thread.sleep(2000); } catch (InterruptedException ignored) { }
@@ -148,13 +179,14 @@ public class HomeWatchService extends Service {
      * right after boot, or a computer may be holding the TV's single ADB connection.
      */
     private void startHelper() {
+        if (LocalAdb.refused()) return;
         String apk = getPackageCodePath();
         // Two calls: the stop pattern must not appear in the same command line as the helper's name, or pkill -f
         // would match (and kill) the shell that is running it.
         String stop = "pkill -f '[t]vhome_hom[e]'; echo stopped";
         String cmd = "CLASSPATH=" + apk + " nohup app_process /system/bin --nice-name=tvhome_home"
                 + " com.gathin.tvhome.ShellMain " + apk + " >/dev/null 2>&1 & sleep 1; echo started";
-        for (int attempt = 0; attempt < 2 && running; attempt++) {
+        for (int attempt = 0; attempt < 2 && running && !LocalAdb.refused(); attempt++) {
             try {
                 LocalAdb.shell(this, stop, 180_000);
                 String out = LocalAdb.shell(this, cmd, 180_000);
@@ -162,6 +194,7 @@ public class HomeWatchService extends Service {
                 return;
             } catch (Throwable e) {
                 Log.w(TAG, "helper start attempt " + attempt + " failed: " + e);
+                if (!running || LocalAdb.refused()) return;
                 try { Thread.sleep(20_000); } catch (InterruptedException ignored) { }
             }
         }

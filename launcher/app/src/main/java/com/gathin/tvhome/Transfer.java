@@ -222,7 +222,11 @@ final class Transfer {
                         DataInputStream in = new DataInputStream(s.getInputStream());
                         DataOutputStream out = new DataOutputStream(s.getOutputStream());
                         int n = in.readInt();
-                        if (n < 45 || n > 4_000_000) continue;
+                        if (n < 45 || n > 4_000_000) {
+                            wrong++;
+                            out.writeBytes("NO");
+                            continue;
+                        }
                         byte[] sealed = new byte[n];
                         in.readFully(sealed);
                         byte[] plain = open(code, sealed);
@@ -283,7 +287,7 @@ final class Transfer {
         }
         final String net = mine.substring(0, mine.lastIndexOf('.') + 1);
         final AtomicReference<String> result = new AtomicReference<>("none");
-        ExecutorService pool = Executors.newFixedThreadPool(32);
+        final ExecutorService pool = Executors.newFixedThreadPool(32);
         for (int h = 1; h < 255; h++) {
             final String host = net + h;
             if (host.equals(mine)) continue;
@@ -300,16 +304,22 @@ final class Transfer {
                     byte[] reply = new byte[2];
                     new DataInputStream(s.getInputStream()).readFully(reply);
                     String said = new String(reply, StandardCharsets.US_ASCII);
-                    if ("OK".equals(said)) result.set("OK");
-                    else if (!"OK".equals(result.get())) result.set("NO");
+                    if ("OK".equals(said)) {
+                        result.set("OK");
+                        pool.shutdownNow();
+                    } else if (!"OK".equals(result.get())) {
+                        result.set("NO");
+                    }
                 } catch (Exception ignored) {                          // nothing is waiting at this address
                 }
             });
         }
         pool.shutdown();
         try {
-            pool.awaitTermination(40, TimeUnit.SECONDS);
-        } catch (InterruptedException ignored) {
+            if (!pool.awaitTermination(40, TimeUnit.SECONDS)) pool.shutdownNow();
+        } catch (InterruptedException e) {
+            pool.shutdownNow();
+            Thread.currentThread().interrupt();
         }
         String r = result.get();
         return "OK".equals(r) ? null : "NO".equals(r) ? "The other TV did not accept it. Check the code and try again."

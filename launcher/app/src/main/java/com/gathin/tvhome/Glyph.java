@@ -15,10 +15,10 @@ import android.graphics.drawable.Drawable;
  */
 final class Glyph extends Drawable {
 
-    static final int TIMER = 0, MOON = 1, QUIET = 2, PICTURE = 3, EDIT = 4, PLAY = 5, HOME = 6, EYE = 7, FOLDER = 8,
+    static final int PLAY = 5, HOME = 6, EYE = 7,
             KEY_OK = 10, KEY_MENU = 11, KEY_PLAY_PAUSE = 12, KEY_DPAD = 13, KEY_FORWARD = 14,
             HEART = 15, HEART_FULL = 16, PLUS = 17, CHECK = 18, DOTS = 19, TRAILER = 20, INFO = 21, CHEVRON = 22,
-            TV = 23, FILM = 24, STACK = 25, SEARCH = 26, GEAR = 27, DONE = 28, CROSS = 29, STAR = 30, STAR_FULL = 31, SUBTITLES = 32, AUDIO = 33;
+            TV = 23, FILM = 24, STACK = 25, SEARCH = 26, GEAR = 27, DONE = 28, CROSS = 29, STAR = 30, STAR_FULL = 31;
 
     private final int kind;
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG), fill = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -28,13 +28,8 @@ final class Glyph extends Drawable {
         line.setStyle(Paint.Style.STROKE);
         line.setStrokeCap(Paint.Cap.ROUND);
         line.setStrokeJoin(Paint.Join.ROUND);
-        setColor(color);
-    }
-
-    void setColor(int color) {
         line.setColor(color);
         fill.setColor(color);
-        invalidateSelf();
     }
 
     @Override
@@ -46,42 +41,6 @@ final class Glyph extends Drawable {
         c.translate(ox, oy);
         float m = s * 0.5f;
         switch (kind) {
-            case TIMER:
-                c.drawCircle(m, s * 0.56f, s * 0.30f, line);
-                c.drawLine(m, s * 0.56f, m, s * 0.38f, line);
-                c.drawLine(m, s * 0.56f, s * 0.62f, s * 0.62f, line);
-                c.drawLine(s * 0.40f, s * 0.14f, s * 0.60f, s * 0.14f, line);
-                break;
-            case MOON: {
-                Path a = new Path(), b = new Path();
-                a.addCircle(m, m, s * 0.32f, Path.Direction.CW);
-                b.addCircle(s * 0.64f, s * 0.38f, s * 0.27f, Path.Direction.CW);
-                a.op(b, Path.Op.DIFFERENCE);
-                c.drawPath(a, fill);
-                break;
-            }
-            case QUIET:      // a calm horizon: one long line, one short
-                c.drawLine(s * 0.20f, s * 0.44f, s * 0.80f, s * 0.44f, line);
-                c.drawLine(s * 0.32f, s * 0.62f, s * 0.68f, s * 0.62f, line);
-                break;
-            case PICTURE: {
-                c.drawRoundRect(new RectF(s * 0.16f, s * 0.24f, s * 0.84f, s * 0.76f), s * 0.08f, s * 0.08f, line);
-                Path p = new Path();
-                p.moveTo(s * 0.24f, s * 0.68f);
-                p.lineTo(s * 0.42f, s * 0.48f);
-                p.lineTo(s * 0.54f, s * 0.60f);
-                p.lineTo(s * 0.64f, s * 0.52f);
-                p.lineTo(s * 0.76f, s * 0.68f);
-                c.drawPath(p, line);
-                c.drawCircle(s * 0.66f, s * 0.38f, s * 0.045f, fill);
-                break;
-            }
-            case EDIT:
-                for (int i = 0; i < 4; i++) {
-                    float x = s * (i % 2 == 0 ? 0.22f : 0.56f), y = s * (i < 2 ? 0.22f : 0.56f);
-                    c.drawRoundRect(new RectF(x, y, x + s * 0.22f, y + s * 0.22f), s * 0.05f, s * 0.05f, line);
-                }
-                break;
             case PLAY: {
                 Path p = new Path();
                 p.moveTo(s * 0.36f, s * 0.26f);
@@ -107,18 +66,6 @@ final class Glyph extends Drawable {
                 p.quadTo(m, s * 0.82f, s * 0.14f, m);
                 c.drawPath(p, line);
                 c.drawCircle(m, m, s * 0.10f, fill);
-                break;
-            }
-            case FOLDER: {   // a tabbed folder
-                Path p = new Path();
-                p.moveTo(s * 0.16f, s * 0.74f);
-                p.lineTo(s * 0.16f, s * 0.28f);
-                p.lineTo(s * 0.40f, s * 0.28f);
-                p.lineTo(s * 0.48f, s * 0.38f);
-                p.lineTo(s * 0.84f, s * 0.38f);
-                p.lineTo(s * 0.84f, s * 0.74f);
-                p.close();
-                c.drawPath(p, line);
                 break;
             }
             case HEART:
@@ -196,26 +143,6 @@ final class Glyph extends Drawable {
                 p.lineTo(s * 0.64f, m);
                 p.lineTo(s * 0.40f, s * 0.76f);
                 c.drawPath(p, line);
-                break;
-            }
-            case SUBTITLES:    // a screen with two lines of words at its foot
-                c.drawRoundRect(new RectF(s * 0.12f, s * 0.22f, s * 0.88f, s * 0.78f), s * 0.09f, s * 0.09f, line);
-                c.drawLine(s * 0.26f, s * 0.52f, s * 0.48f, s * 0.52f, line);
-                c.drawLine(s * 0.58f, s * 0.52f, s * 0.74f, s * 0.52f, line);
-                c.drawLine(s * 0.26f, s * 0.64f, s * 0.62f, s * 0.64f, line);
-                break;
-            case AUDIO: {      // a speaker with two waves
-                Path p = new Path();
-                p.moveTo(s * 0.14f, s * 0.40f);
-                p.lineTo(s * 0.28f, s * 0.40f);
-                p.lineTo(s * 0.46f, s * 0.24f);
-                p.lineTo(s * 0.46f, s * 0.76f);
-                p.lineTo(s * 0.28f, s * 0.60f);
-                p.lineTo(s * 0.14f, s * 0.60f);
-                p.close();
-                c.drawPath(p, line);
-                c.drawArc(new RectF(s * 0.44f, s * 0.36f, s * 0.68f, s * 0.64f), -55, 110, false, line);
-                c.drawArc(new RectF(s * 0.46f, s * 0.24f, s * 0.86f, s * 0.76f), -55, 110, false, line);
                 break;
             }
             case TV:

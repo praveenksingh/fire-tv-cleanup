@@ -51,8 +51,9 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         /** Every key on a tile, before anything else. Return true to consume it (edit mode does). */
         boolean onTileKey(int position, KeyEvent event);
 
-        /** OK on a folder tile. */
-        void onFolderOpen(View card, String title, List<Entry> apps);
+        /** Called on the main thread when an asynchronous reload updates the tile list. */
+        default void onTilesReloaded(boolean wasEmpty) {
+        }
     }
 
     // Optional square icons, drawn locally by tools/make_dock_icons.py and kept out of git (they are trademarked
@@ -73,14 +74,13 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         final Drawable square;
         final Drawable icon;
         int ambient;
+        int[] tileColors;
         /** Preinstalled (system) app: sorted after downloaded apps. */
         boolean system;
         /** True when `square` is a wide TV banner (fills the tile); false for square art (centred on its colour). */
         boolean wide;
         /** Tile background behind centred square art: the art's own edge colour. */
         int backing = 0xFF1C1C1E;
-        /** Non-null for a folder tile: the apps inside it. */
-        List<Entry> folder;
         /** The package's last update time when this entry was built; a newer one rebuilds it. */
         long stamp;
         /** A TV channel tile: what is on now, shown after the name when the tile is selected; else null. */
@@ -105,7 +105,6 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
 
     private final Context ctx;
     private final TileListener listener;
-    private static final String PREFS = "tvhome";
     private static final String PREF_DOCK = "dock";
     private static final String PREF_ORDER = "grid_order";
     private static final String PREF_HIDDEN = "hidden_extra";
@@ -154,6 +153,10 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
     }
 
     private final Map<String, Long> ids = new HashMap<>();
+    private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final List<Entry> installedApps = new ArrayList<>();
+    private final List<Entry> channelEntries = new ArrayList<>();
+    private int reloadGen;
 
     @Override
     public long getItemId(int position) {
@@ -164,59 +167,109 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
     }
 
     void reload() {
-        PackageManager pm = ctx.getPackageManager();
-        // TV apps first, then apps that only have a regular launcher entry, so every installed app shows.
-        List<ResolveInfo> found = new ArrayList<>(pm.queryIntentActivities(
-                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER), 0));
-        found.addAll(pm.queryIntentActivities(
-                new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0));
+        // When cached entries already exist, apply any immediate state changes (like channel removal or smart dock)
+        // synchronously, then refresh installed apps and HomeChannels off the main thread.
+        if (!installedApps.isEmpty()) {
+            Set<String> keptCh = new HashSet<>();
+            for (String[] ch : HomeChannels.list(ctx)) keptCh.add(HomeChannels.PREFIX + ch[0]);
+            channelEntries.removeIf(e -> !keptCh.contains(e.pkg));
+            rebuild();
+        }
+        final int gen = ++reloadGen;
+        final boolean kid = Profiles.kid(ctx);
+        Ui.work(() -> {
+            PackageManager pm = ctx.getPackageManager();
+            // TV apps first, then apps that only have a regular launcher entry, so every installed app shows.
+            List<ResolveInfo> found = new ArrayList<>(pm.queryIntentActivities(
+                    new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER), 0));
+            found.addAll(pm.queryIntentActivities(
+                    new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0));
+            List<Entry> loadedApps = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+            Set<String> installed = new HashSet<>();
+            for (ResolveInfo ri : found) {
+                if (ri.activityInfo == null) continue;
+                if (MainActivity.class.getName().equals(ri.activityInfo.name)) continue;
+                String pkg = ri.activityInfo.packageName;
+                installed.add(pkg);
+                // Only the IPTV activity of this app gets a tile inside the home screen (not the home screen itself).
+                if (hidden.contains(pkg)) continue;
+                // One tile per app: skip extra launcher entries (AirPlay registers three).
+                if (!pkg.equals(ctx.getPackageName())) {
+                    Intent main = pm.getLeanbackLaunchIntentForPackage(pkg);
+                    if (main == null) main = pm.getLaunchIntentForPackage(pkg);
+                    ComponentName mainComponent = main != null ? main.getComponent() : null;
+                    if (mainComponent != null && !mainComponent.getClassName().equals(ri.activityInfo.name)) continue;
+                }
+                if (!seen.add(pkg)) continue;
+                long stamp = 0;
+                try {
+                    stamp = pm.getPackageInfo(pkg, 0).lastUpdateTime;
+                } catch (Exception ignored) {
+                }
+                Entry kept;
+                synchronized (cache) {
+                    kept = cache.get(pkg);
+                }
+                if (kept != null && kept.stamp == stamp && kept.component.getClassName().equals(ri.activityInfo.name)) {
+                    loadedApps.add(kept);
+                    continue;
+                }
+                Drawable icon = ri.loadIcon(pm);
+                String label = String.valueOf(ri.loadLabel(pm));
+                // Art for the 16:9 tile: the app's own TV banner when it ships one (all the streaming apps do);
+                // otherwise square art or a filled square icon, centred on its own edge colour; otherwise the
+                // plain icon on a graphite tile.
+                Drawable banner = ri.activityInfo.loadBanner(pm);
+                if (banner == null) banner = ri.activityInfo.applicationInfo.loadBanner(pm);
+                String squareName = DOCK_ICONS.get(pkg);
+                int square = squareName == null ? 0
+                        : ctx.getResources().getIdentifier(squareName, "drawable", ctx.getPackageName());
+                Drawable art = banner != null ? banner
+                        : square != 0 ? ctx.getDrawable(square) : (fillsItsSquare(icon) ? icon : null);
+                boolean wide = banner != null;
+                int backing = art != null && !wide ? edgeColor(art) : 0xFF1C1C1E;
+                // Keep a tile-sized copy only. Apps ship banners up to 1280x720 (3.6 MB each once decoded); ten of
+                // those cost more memory than the rest of the launcher put together.
+                if (art != null) art = shrink(art, wide ? 320 : 180, 180);
+                Drawable shrunkIcon = shrink(icon, 96, 96);
+                Entry entry = new Entry(label, new ComponentName(pkg, ri.activityInfo.name), art, shrunkIcon);
+                entry.wide = wide;
+                entry.backing = backing;
+                entry.system = (ri.activityInfo.applicationInfo.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0;
+                entry.stamp = stamp;
+                if (art == null) {
+                    entry.ambient = vividColor(entry.icon);
+                    entry.tileColors = new int[]{mix(entry.ambient, 0xFFFFFFFF, 0.10f), mix(entry.ambient, 0xFF000000, 0.35f), mix(entry.ambient, 0xFF000000, 0.62f)};
+                }
+                synchronized (cache) {
+                    cache.put(pkg, entry);
+                }
+                loadedApps.add(entry);
+            }
+            synchronized (cache) {
+                cache.keySet().retainAll(installed);
+            }
+            final List<Entry> loadedChannels = kid ? Collections.emptyList() : HomeChannels.entries(ctx, this::reload);
+            MAIN.post(() -> {
+                if (gen != reloadGen) return;
+                boolean wasEmpty = items.isEmpty();
+                installedApps.clear();
+                installedApps.addAll(loadedApps);
+                channelEntries.clear();
+                channelEntries.addAll(loadedChannels);
+                boolean changed = rebuild();
+                if ((wasEmpty && !items.isEmpty()) || changed) {
+                    if (listener != null) listener.onTilesReloaded(wasEmpty);
+                }
+            });
+        });
+    }
+
+    private boolean rebuild() {
         List<Entry> fresh = new ArrayList<>();
-        Set<String> seen = new HashSet<>();
-        for (ResolveInfo ri : found) {
-            if (ri.activityInfo == null) continue;
-            String pkg = ri.activityInfo.packageName;
-            // The only TV entry this app has is the IPTV player (the home screen itself has none): it gets a tile too.
-            if (hidden.contains(pkg) || hiddenExtra.contains(pkg)) continue;
-            // One tile per app: skip extra launcher entries (AirPlay registers three).
-            Intent main = pm.getLeanbackLaunchIntentForPackage(pkg);
-            if (main == null) main = pm.getLaunchIntentForPackage(pkg);
-            ComponentName mainComponent = main != null ? main.getComponent() : null;
-            if (mainComponent != null && !mainComponent.getClassName().equals(ri.activityInfo.name)) continue;
-            if (!seen.add(pkg)) continue;
-            long stamp = 0;
-            try {
-                stamp = pm.getPackageInfo(pkg, 0).lastUpdateTime;
-            } catch (Exception ignored) {
-            }
-            Entry kept = cache.get(pkg);
-            if (kept != null && kept.stamp == stamp && kept.component.getClassName().equals(ri.activityInfo.name)) {
-                fresh.add(kept);
-                continue;
-            }
-            Drawable icon = ri.loadIcon(pm);
-            String label = String.valueOf(ri.loadLabel(pm));
-            // Art for the 16:9 tile: the app's own TV banner when it ships one (all the streaming apps do);
-            // otherwise square art or a filled square icon, centred on its own edge colour; otherwise the
-            // plain icon on a graphite tile.
-            Drawable banner = ri.activityInfo.loadBanner(pm);
-            if (banner == null) banner = ri.activityInfo.applicationInfo.loadBanner(pm);
-            String squareName = DOCK_ICONS.get(pkg);
-            int square = squareName == null ? 0
-                    : ctx.getResources().getIdentifier(squareName, "drawable", ctx.getPackageName());
-            Drawable art = banner != null ? banner
-                    : square != 0 ? ctx.getDrawable(square) : (fillsItsSquare(icon) ? icon : null);
-            boolean wide = banner != null;
-            int backing = art != null && !wide ? edgeColor(art) : 0xFF1C1C1E;
-            // Keep a tile-sized copy only. Apps ship banners up to 1280x720 (3.6 MB each once decoded); ten of
-            // those cost more memory than the rest of the launcher put together.
-            if (art != null) art = shrink(art, wide ? 320 : 180, 180);
-            Entry entry = new Entry(label, new ComponentName(pkg, ri.activityInfo.name), art, shrink(icon, 96, 96));
-            entry.wide = wide;
-            entry.backing = backing;
-            entry.system = (ri.activityInfo.applicationInfo.flags & android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0;
-            entry.stamp = stamp;
-            cache.put(pkg, entry);
-            fresh.add(entry);
+        for (Entry e : installedApps) {
+            if (!hiddenExtra.contains(e.pkg)) fresh.add(e);
         }
         // System tools that are not pinned go into one "Utilities" folder at the end, so the grid is what you watch.
         List<Entry> tools = new ArrayList<>();
@@ -233,7 +286,7 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
             }
         }
         // TV channels put on the home screen sit among the apps, moved and docked like them.
-        if (!Profiles.kid(ctx)) fresh.addAll(HomeChannels.entries(ctx, this::reload));
+        if (!Profiles.kid(ctx)) fresh.addAll(channelEntries);
         // They are listed in the Control Center's Utilities section rather than as a tile.
         Collections.sort(tools, (a, b) -> a.label.compareToIgnoreCase(b.label));
         utilities.clear();
@@ -255,14 +308,14 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
                 if (fb < 0) return -1;
                 return Integer.compare(fa, fb);
             }
-            // Channel tiles keep to the order of how much each is watched, whatever the grid order says.
-            if (HomeChannels.is(a.pkg) && HomeChannels.is(b.pkg)) return Integer.compare(chOrder.indexOf(a.pkg), chOrder.indexOf(b.pkg));
             int oa = order.indexOf(a.pkg), ob = order.indexOf(b.pkg);
             if (oa >= 0 || ob >= 0) {                              // the user's own grid order comes first
                 if (oa < 0) return 1;
                 if (ob < 0) return -1;
                 return Integer.compare(oa, ob);
             }
+            // Unordered channel tiles fall back to how much each is watched.
+            if (HomeChannels.is(a.pkg) && HomeChannels.is(b.pkg)) return Integer.compare(chOrder.indexOf(a.pkg), chOrder.indexOf(b.pkg));
             if (a.system != b.system) return a.system ? 1 : -1;   // downloaded apps first, system apps last
             return a.label.compareToIgnoreCase(b.label);
         });
@@ -278,7 +331,9 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
             shown = sig.toString();
             rebound = true;
             notifyDataSetChanged();
+            return true;
         }
+        return false;
     }
 
     /**
@@ -288,8 +343,8 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
      */
     private static final Set<String> ALWAYS_UTILITY = new HashSet<>(Arrays.asList("com.amazon.avod"));
 
-    /** A copy of the drawable at exactly w x h pixels, so the original (often far larger) can be let go. */
-    private Drawable shrink(Drawable live, int w, int h) {
+    /** Renders a private copy of `live` into an offscreen `w` x `h` bitmap without disturbing any live view bounds. */
+    private static Bitmap renderBitmap(Drawable live, int w, int h) {
         if (live == null) return null;
         try {
             Drawable d = live.getConstantState() != null ? live.getConstantState().newDrawable().mutate() : live;
@@ -298,10 +353,17 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
             d.setBounds(0, 0, w, h);
             d.draw(new Canvas(b));
             d.setBounds(saved);
-            return new android.graphics.drawable.BitmapDrawable(ctx.getResources(), b);
+            return b;
         } catch (Exception e) {
-            return live;
+            return null;
         }
+    }
+
+    /** A copy of the drawable at exactly w x h pixels, so the original (often far larger) can be let go. */
+    private Drawable shrink(Drawable live, int w, int h) {
+        if (live == null) return null;
+        Bitmap b = renderBitmap(live, w, h);
+        return b != null ? new android.graphics.drawable.BitmapDrawable(ctx.getResources(), b) : live;
     }
 
     /** System apps that stay in the grid rather than the Utilities folder. */
@@ -310,39 +372,23 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
 
     /** The colour at the middle of the art's left edge, used to extend square art across a wide tile. */
     private static int edgeColor(Drawable live) {
-        try {
-            Drawable d = live.getConstantState() != null ? live.getConstantState().newDrawable().mutate() : live;
-            Rect saved = new Rect(d.getBounds());
-            Bitmap b = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888);
-            d.setBounds(0, 0, 24, 24);
-            d.draw(new Canvas(b));
-            d.setBounds(saved);
-            int color = b.getPixel(1, 12);
-            b.recycle();
-            return (color >>> 24) < 200 ? 0xFF1C1C1E : color | 0xFF000000;
-        } catch (Exception e) {
-            return 0xFF1C1C1E;
-        }
+        Bitmap b = renderBitmap(live, 24, 24);
+        if (b == null) return 0xFF1C1C1E;
+        int color = b.getPixel(1, 12);
+        b.recycle();
+        return (color >>> 24) < 200 ? 0xFF1C1C1E : color | 0xFF000000;
     }
 
     /** True when the icon is opaque at the middle of all four edges, i.e. it has its own square background. */
     private static boolean fillsItsSquare(Drawable icon) {
-        try {
-            int n = 48;
-            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888);
-            android.graphics.Canvas c = new android.graphics.Canvas(b);
-            android.graphics.Rect old = icon.copyBounds();
-            icon.setBounds(0, 0, n, n);
-            icon.draw(c);
-            icon.setBounds(old);
-            int[][] pts = {{n / 2, 2}, {n / 2, n - 3}, {2, n / 2}, {n - 3, n / 2}};
-            boolean filled = true;
-            for (int[] p : pts) if ((b.getPixel(p[0], p[1]) >>> 24) < 230) filled = false;
-            b.recycle();
-            return filled;
-        } catch (Exception e) {
-            return false;
-        }
+        int n = 48;
+        Bitmap b = renderBitmap(icon, n, n);
+        if (b == null) return false;
+        int[][] pts = {{n / 2, 2}, {n / 2, n - 3}, {2, n / 2}, {n - 3, n / 2}};
+        boolean filled = true;
+        for (int[] p : pts) if ((b.getPixel(p[0], p[1]) >>> 24) < 230) filled = false;
+        b.recycle();
+        return filled;
     }
 
     // ---- dock editing ----------------------------------------------------------------------------
@@ -355,9 +401,9 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         return position >= 0 && position < dockCount;
     }
 
-    /** True if the tile at `position` is one app, not a folder. */
+    /** True if `position` is a valid app tile. */
     boolean isApp(int position) {
-        return position >= 0 && position < items.size() && items.get(position).folder == null;
+        return position >= 0 && position < items.size();
     }
 
     /** Opens an app that is on the home screen, counting it as used. */
@@ -373,29 +419,6 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
     int positionOf(String pkg) {
         for (int i = 0; i < items.size(); i++) if (items.get(i).pkg.equals(pkg)) return i;
         return -1;
-    }
-
-    /** Adds the app to the end of the dock. False when the dock is full. */
-    boolean pin(String pkg) {
-        if (pinned.contains(pkg)) return true;
-        if (dockCount >= maxDock) return false;
-        pinned.removeIf(p -> positionOf(p) < 0);   // forget uninstalled pins so they don't hold slots
-        pinned.add(pkg);
-        saveAndReload();
-        return true;
-    }
-
-    void unpin(String pkg) {
-        pinned.remove(pkg);
-        saveAndReload();
-    }
-
-    /** Swaps the app with its dock neighbour on the left (-1) or right (+1). */
-    void move(String pkg, int delta) {
-        int from = pinned.indexOf(pkg), to = from + delta;
-        if (from < 0 || to < 0 || to >= pinned.size()) return;
-        Collections.swap(pinned, from, to);
-        saveAndReload();
     }
 
     /**
@@ -451,9 +474,11 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
     List<Entry> recents(int max) {
         List<Entry> out = new ArrayList<>();
         String saved = Profiles.prefs(ctx).getString("recents", "");
-        for (String pkg : saved.split(",")) {
-            Entry e = cache.get(pkg);
-            if (e != null && out.size() < max) out.add(e);
+        synchronized (cache) {
+            for (String pkg : saved.split(",")) {
+                Entry e = cache.get(pkg);
+                if (e != null && out.size() < max) out.add(e);
+            }
         }
         return out;
     }
@@ -472,7 +497,8 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         editMode = on;
         if (Extras.on(Profiles.prefs(ctx), "x_dock")) {     // the dock changes between the smart and the saved order
             shown = "";
-            reload();
+            if (!installedApps.isEmpty()) rebuild();
+            else reload();
         } else notifyDataSetChanged();
     }
 
@@ -483,7 +509,8 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
                 .putString(PREF_HIDDEN, String.join(",", hiddenExtra))
                 .putString("to_utilities", String.join(",", toUtilities))
                 .putString("to_home", String.join(",", toHome)).apply();
-        reload();
+        if (!installedApps.isEmpty()) rebuild();
+        else reload();
     }
 
     @NonNull
@@ -524,10 +551,11 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
             // An app with no artwork of its own (anything newly installed) gets a tile in its icon's own
             // colour, lit from the upper left like the drawn ones, instead of plain graphite.
             if (e.ambient == 0) e.ambient = vividColor(e.icon);
-            android.graphics.drawable.GradientDrawable tile = new android.graphics.drawable.GradientDrawable(
-                    android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
-                    new int[]{mix(e.ambient, 0xFFFFFFFF, 0.10f), mix(e.ambient, 0xFF000000, 0.35f), mix(e.ambient, 0xFF000000, 0.62f)});
-            h.card.setBackground(tile);
+            if (e.tileColors == null) {
+                e.tileColors = new int[]{mix(e.ambient, 0xFFFFFFFF, 0.10f), mix(e.ambient, 0xFF000000, 0.35f), mix(e.ambient, 0xFF000000, 0.62f)};
+            }
+            h.iconTile.setColors(e.tileColors);
+            h.card.setBackground(h.iconTile);
         }
         else if (e.wide) h.card.setBackground(null);
         else h.card.setBackgroundColor(e.backing);
@@ -557,9 +585,7 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
             h.wobble = a;
         }
         h.card.setOnClickListener(v -> {
-            if (editMode) return;
-            if (e.folder != null) listener.onFolderOpen(v, e.label, e.folder);
-            else launch(e);
+            if (!editMode) launch(e);
         });
         h.card.setOnLongClickListener(v -> {
             int pos = h.getBindingAdapterPosition();
@@ -635,16 +661,9 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
     }
 
     private static int vividColor(Drawable live) {
-        if (live == null) return 0xFF444444;
-        // Draw a private copy: changing the bounds of the drawable an ImageView shows would blank the tile.
-        Drawable d = live.getConstantState() != null ? live.getConstantState().newDrawable().mutate() : live;
-        Rect saved = new Rect(d.getBounds());
         int n = 12;
-        Bitmap bmp = Bitmap.createBitmap(n, n, Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(bmp);
-        d.setBounds(0, 0, n, n);
-        d.draw(c);
-        d.setBounds(saved);
+        Bitmap bmp = renderBitmap(live, n, n);
+        if (bmp == null) return 0xFF444444;
         float[] hsv = new float[3];
         int best = 0xFF444444;
         float bestScore = -1f;
@@ -684,6 +703,9 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         final TextView label;
         final TextView name;
         final View shine;
+        final android.graphics.drawable.GradientDrawable iconTile = new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.TL_BR,
+                new int[]{0xFF28282C, 0xFF1A1A1E, 0xFF101014});
         android.animation.ObjectAnimator wobble;
 
         Holder(View v, TileListener listener, AppAdapter owner) {

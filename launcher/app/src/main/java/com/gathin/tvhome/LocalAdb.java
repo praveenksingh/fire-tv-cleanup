@@ -60,18 +60,13 @@ final class LocalAdb {
     static String shell(Context ctx, String command, int approvalTimeoutMs) throws Exception {
         Exception last = null;
         // Some Fire OS builds hang up on loopback connections, so the TV's own Wi-Fi address is tried too.
-        java.util.List<String> hosts = new java.util.ArrayList<>(java.util.Arrays.asList("127.0.0.1", wifiAddress(ctx), "::1"));
-        try {
-            // The stick's other addresses too: its service listens on every one of them.
-            for (java.net.NetworkInterface ni : java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())) {
-                for (java.net.InetAddress ad : java.util.Collections.list(ni.getInetAddresses())) {
-                    if (ad instanceof java.net.Inet6Address && !ad.isLoopbackAddress()) hosts.add(ad.getHostAddress());
-                }
-            }
-        } catch (Exception ignored) {
-        }
-        for (String host : hosts) {
-            if (host == null) continue;
+        String wifi = wifiAddress(ctx);
+        java.util.List<String> hosts = new java.util.ArrayList<>();
+        hosts.add("127.0.0.1");
+        if (wifi != null) hosts.add(wifi);
+        boolean loopbackRefused = false;
+        for (int i = 0; i < hosts.size(); i++) {
+            String host = hosts.get(i);
             try {
                 String out = shellAt(ctx, host, command, approvalTimeoutMs);
                 state = 1;
@@ -79,7 +74,35 @@ final class LocalAdb {
                 return out;
             } catch (Exception e) {
                 android.util.Log.i("LocalAdb", host + ": " + e);
+                if (i == 0 && e instanceof java.net.ConnectException) loopbackRefused = true;
                 last = e;
+            }
+        }
+        // Only try IPv6 when Wi-Fi IPv4 is unavailable and loopback did not immediately refuse port 5555.
+        if (!loopbackRefused && wifi == null) {
+            java.util.List<String> v6 = new java.util.ArrayList<>();
+            v6.add("::1");
+            try {
+                for (java.net.NetworkInterface ni : java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())) {
+                    if (!ni.isUp() || ni.isLoopback()) continue;
+                    for (java.net.InetAddress ad : java.util.Collections.list(ni.getInetAddresses())) {
+                        if (ad instanceof java.net.Inet6Address && !ad.isLoopbackAddress() && v6.size() < 3) {
+                            v6.add(ad.getHostAddress());
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            for (String host : v6) {
+                try {
+                    String out = shellAt(ctx, host, command, approvalTimeoutMs);
+                    state = 1;
+                    everWorked = true;
+                    return out;
+                } catch (Exception e) {
+                    android.util.Log.i("LocalAdb", host + ": " + e);
+                    last = e;
+                }
             }
         }
         state = -1;
@@ -107,10 +130,11 @@ final class LocalAdb {
             OutputStream out = s.getOutputStream();
             send(out, CNXN, 0x01000000, 4096, "host::\0".getBytes("UTF-8"));
             boolean signed = false;
+            int authTries = 0;
             while (true) {
                 Msg m = read(in);
                 if (m.cmd == CNXN) break;
-                if (m.cmd != AUTH || m.arg0 != 1) throw new IllegalStateException("unexpected adb reply");
+                if (m.cmd != AUTH || m.arg0 != 1 || ++authTries > 2) throw new IllegalStateException("unexpected adb reply");
                 if (!signed) {
                     Signature sig = Signature.getInstance("NONEwithRSA");
                     sig.initSign(keys.getPrivate());

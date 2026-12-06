@@ -63,12 +63,18 @@ final class HomeCover {
 
     /** Takes the cover away (the real launcher is on screen, or the hold has ended). */
     static void hide() {
-        main.post(DOWN);
+        if (Looper.myLooper() == Looper.getMainLooper()) down();
+        else main.post(DOWN);
     }
 
+    private static boolean unusable(MainActivity a) {
+        return a == null || a.isFinishing() || a.isDestroyed();
+    }
+
+    @SuppressWarnings("deprecation")
     private static void up(Context app) {
         final MainActivity a = MainActivity.instance == null ? null : MainActivity.instance.get();
-        if (cover != null || a == null || a.isFinishing() || MainActivity.resumed || !allowed(app)) return;
+        if (cover != null || unusable(a) || MainActivity.resumed || !allowed(app)) return;
         View decor = a.getWindow().getDecorView();
         int w = decor.getWidth(), h = decor.getHeight();
         if (w <= 0 || h <= 0) return;
@@ -76,7 +82,7 @@ final class HomeCover {
         cover = new View(app) {
             @Override
             protected void onDraw(Canvas c) {
-                if (picture != null) c.drawBitmap(picture, 0, 0, null);
+                if (picture != null && !picture.isRecycled()) c.drawBitmap(picture, 0, 0, null);
             }
 
             @Override
@@ -87,7 +93,10 @@ final class HomeCover {
         };
         cover.setFocusable(true);
         cover.setFocusableInTouchMode(true);
-        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(-1, -1, WindowManager.LayoutParams.TYPE_SYSTEM_ALERT,
+        int windowType = android.os.Build.VERSION.SDK_INT >= 26
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_SYSTEM_ALERT;
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(-1, -1, windowType,
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                 PixelFormat.OPAQUE);
         lp.windowAnimations = 0;
@@ -101,6 +110,8 @@ final class HomeCover {
 
     private static void down() {
         main.removeCallbacks(DOWN);
+        main.removeCallbacks(frame);
+        drawUntil = 0;
         if (cover == null) return;
         try {
             ((WindowManager) cover.getContext().getSystemService(Context.WINDOW_SERVICE)).removeViewImmediate(cover);
@@ -115,7 +126,7 @@ final class HomeCover {
     /** Passes a key to the launcher's own views, as its window would, then shows the result. */
     private static void key(KeyEvent e) {
         final MainActivity a = MainActivity.instance == null ? null : MainActivity.instance.get();
-        if (a == null) {
+        if (unusable(a)) {
             down();
             return;
         }
@@ -150,14 +161,18 @@ final class HomeCover {
         public void run() {
             if (cover == null) return;
             draw();
-            if (android.os.SystemClock.uptimeMillis() < drawUntil) main.postDelayed(this, 33);
+            if (cover != null && android.os.SystemClock.uptimeMillis() < drawUntil) main.postDelayed(this, 33);
         }
     };
 
     /** Draws the launcher's views, laid out afresh if they asked for it, into the cover's picture. */
     private static void draw() {
         final MainActivity a = MainActivity.instance == null ? null : MainActivity.instance.get();
-        if (a == null || picture == null) return;
+        if (unusable(a)) {
+            down();
+            return;
+        }
+        if (picture == null) return;
         try {
             View decor = a.getWindow().getDecorView();
             int w = picture.getWidth(), h = picture.getHeight();

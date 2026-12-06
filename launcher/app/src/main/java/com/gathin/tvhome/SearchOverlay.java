@@ -140,6 +140,7 @@ final class SearchOverlay {
         layer.addView(pane, cl);
         layer.setTag(R.id.label, UiAudit.PANE);          // drawn over the home screen: its pictures are not under buttons
         a.addContentView(layer, new ViewGroup.LayoutParams(-1, -1));
+        if (!a.today.isOpen() && !a.sheet.isOpen()) a.setHomeHidden(true, 0);
         layer.setAlpha(0f);
         pane.setScaleX(0.97f);
         pane.setScaleY(0.97f);
@@ -190,6 +191,10 @@ final class SearchOverlay {
     }
 
     void close() {
+        close(true);
+    }
+
+    private void close(boolean restoreHome) {
         if (layer == null) return;
         main.removeCallbacksAndMessages(this);
         asked++;
@@ -199,16 +204,42 @@ final class SearchOverlay {
         layer = null;
         box = null;
         results = null;
+        if (restoreHome) a.setHomeHidden(false, 0);
         gone.animate().alpha(0f).setDuration(Ui.FOCUS_MS).withEndAction(() -> {
             if (gone.getParent() instanceof ViewGroup) ((ViewGroup) gone.getParent()).removeView(gone);
         }).start();
     }
 
-    /** Back closes the pane; every other key goes on to the box and the results as usual. */
+    private static boolean inside(View root, View v) {
+        for (android.view.ViewParent p = v == null ? null : v.getParent(); p != null; p = p.getParent()) {
+            if (p == root) return true;
+        }
+        return v == root;
+    }
+
+    /** Back closes the pane; every other key goes on to the box and the results, never escaping behind the pane. */
     boolean onKey(KeyEvent e) {
         if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
             if (e.getAction() == KeyEvent.ACTION_UP) close();
             return true;
+        }
+        if (layer != null && e.getAction() == KeyEvent.ACTION_DOWN) {
+            int k = e.getKeyCode();
+            int dir = k == KeyEvent.KEYCODE_DPAD_UP ? View.FOCUS_UP
+                    : k == KeyEvent.KEYCODE_DPAD_DOWN ? View.FOCUS_DOWN
+                    : k == KeyEvent.KEYCODE_DPAD_LEFT ? View.FOCUS_LEFT
+                    : k == KeyEvent.KEYCODE_DPAD_RIGHT ? View.FOCUS_RIGHT : 0;
+            if (dir != 0) {
+                View cur = a.getCurrentFocus();
+                if (cur != null && !inside(layer, cur)) {
+                    if (box != null) box.requestFocus();
+                    return true;
+                }
+                if (cur != null && !(cur == box && (dir == View.FOCUS_LEFT || dir == View.FOCUS_RIGHT))) {
+                    View next = cur.focusSearch(dir);
+                    if (next == null || !inside(layer, next)) return true;
+                }
+            }
         }
         return a.plainKey(e);
     }
@@ -345,7 +376,7 @@ final class SearchOverlay {
         if (!t[1].isEmpty()) notes.add(t[1]);
         if (where == null && t.length > 5 && !t[5].isEmpty()) notes.add("IMDb " + t[5]);
         row("title:" + t[3], glyph, t[0], TextUtils.join("  ·  ", notes), () -> {
-            close();
+            close(false);
             a.today.openTitleNow(t);
         });
     }
@@ -373,7 +404,7 @@ final class SearchOverlay {
         if (onlyNext) {
             // Not in Watch Next? One row takes the same words to the whole catalogue.
             row("more:everywhere", "⌕", "Search all films and series for “" + words + "”", "", () -> {
-                close();
+                close(false);
                 show(words, false);
             });
         } else {

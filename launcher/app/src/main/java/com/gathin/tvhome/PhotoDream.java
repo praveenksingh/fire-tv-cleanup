@@ -88,15 +88,45 @@ public class PhotoDream extends DreamService {
         back.setAlpha(0f);
     }
 
+    private android.view.View.OnLayoutChangeListener startAfterLayout;
+
     @Override
     public void onDreamingStarted() {
         super.onDreamingStarted();
-        handler.post(advance);
+        if (front != null && (front.getWidth() == 0 || front.getHeight() == 0)) {
+            startAfterLayout = new android.view.View.OnLayoutChangeListener() {
+                @Override
+                public void onLayoutChange(android.view.View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                    if (r - l > 0 && b - t > 0) {
+                        front.removeOnLayoutChangeListener(this);
+                        startAfterLayout = null;
+                        handler.removeCallbacks(advance);
+                        handler.post(advance);
+                    }
+                }
+            };
+            front.addOnLayoutChangeListener(startAfterLayout);
+        } else {
+            handler.post(advance);
+        }
     }
 
     @Override
     public void onDreamingStopped() {
-        handler.removeCallbacks(advance);
+        handler.removeCallbacksAndMessages(null);
+        if (front != null) {
+            if (startAfterLayout != null) {
+                front.removeOnLayoutChangeListener(startAfterLayout);
+                startAfterLayout = null;
+            }
+            front.animate().cancel();
+            front.setImageDrawable(null);
+        }
+        if (back != null) {
+            back.animate().cancel();
+            back.setImageDrawable(null);
+        }
+        if (caption != null) caption.animate().cancel();
         super.onDreamingStopped();
     }
 
@@ -109,7 +139,8 @@ public class PhotoDream extends DreamService {
         incoming.animate().cancel();
         // Start and end a little zoomed in, at two different offsets, so the picture glides rather than sits.
         float s0 = 1.10f + random.nextFloat() * 0.06f, s1 = 1.10f + random.nextFloat() * 0.10f;
-        float w = incoming.getWidth(), h = incoming.getHeight();
+        float w = incoming.getWidth() > 0 ? incoming.getWidth() : getResources().getDisplayMetrics().widthPixels;
+        float h = incoming.getHeight() > 0 ? incoming.getHeight() : getResources().getDisplayMetrics().heightPixels;
         float room0 = (s0 - 1f) / 2f, room1 = (s1 - 1f) / 2f;
         incoming.setScaleX(s0);
         incoming.setScaleY(s0);

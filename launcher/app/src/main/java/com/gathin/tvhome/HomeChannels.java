@@ -29,6 +29,7 @@ final class HomeChannels {
 
     static final String PREFIX = "ch:";
     private static final String PREF = "home_channels";
+    private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
 
     static boolean is(String id) {
         return id != null && id.startsWith(PREFIX);
@@ -144,7 +145,7 @@ final class HomeChannels {
                     Xtream.schedule(app, sid(ch[0]), false);
                     any |= !nowOn(app, ch[0]).isEmpty();
                 }
-                if (any) new android.os.Handler(android.os.Looper.getMainLooper()).post(logosArrived);
+                if (any) MAIN.post(logosArrived);
             });
         }
         // Logos not on the stick yet are fetched once, then the tiles are drawn again with them.
@@ -157,7 +158,7 @@ final class HomeChannels {
                     IptvStore.fetch(app, ch[2], 240);
                     any |= IptvStore.stored(app, ch[2], 240) != null;
                 }
-                if (any) new android.os.Handler(android.os.Looper.getMainLooper()).post(logosArrived);
+                if (any) MAIN.post(logosArrived);
             });
         }
         return out;
